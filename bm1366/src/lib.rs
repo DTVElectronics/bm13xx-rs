@@ -527,7 +527,7 @@ impl Asic for BM1366 {
         chain_domain_cnt: u8,
         domain_asic_cnt: u8,
         asic_addr_interval: u16,
-    ) -> Vec<CmdDelay, 14> {
+    ) -> Vec<CmdDelay, 28> {
         let mut init_seq = Vec::new();
         let hash_clk_ctrl = HashClockCtrl(*self.core_registers.get(&HashClockCtrl::ID).unwrap())
             .enable()
