@@ -1259,5 +1259,41 @@ async fn a_sensor_reading_ends_without_answers() {
     assert_eq!(chain.read_die_temp(3).await.unwrap(), None);
 }
 
+#[tokio::test]
+async fn the_version_mask_changes_while_mining() {
+    let (mut chain, board) = bring_up(
+        bm1370::BM1370::default(),
+        bm1370::model::Bm1370,
+        2,
+        MINING_AT_500,
+    )
+    .await;
+    for (mask, bits) in [(0x00FF_E000, 0x07FF), (0x1FFF_E000, 0xFFFF)] {
+        chain.enable_version_rolling(mask).await.unwrap();
+        for index in 0..2 {
+            let chips = board.chips.borrow();
+            assert_eq!(chips.model().version_mask(chips.chip(index).unwrap()), bits);
+        }
+        let nonces = mine(&mut chain, &board, 40).await;
+        let rolled = nonces
+            .iter()
+            .fold(0, |bits, nonce| bits | nonce.version_bit);
+        assert_eq!(rolled & !mask, 0);
+        assert!(nonces.len() > 20 && rolled != 0);
+    }
+    assert_attribution(&chain, &board);
+    board.assert_clean();
+}
+
+#[tokio::test]
+async fn bm1397_does_not_roll_the_version() {
+    let (mut chain, board) = enumerate(bm1397::BM1397::default(), bm1397::model::Bm1397, 2).await;
+    let error = chain.enable_version_rolling(0x1FFF_E000).await;
+    assert_eq!(error, Err(bm13xx_chain::Error::Unsupported));
+    // and still sends its responses in the short format
+    let id = chain.read_register(1, 0x00).await.unwrap();
+    assert_eq!(id, Some(board.register(1, 0x00)));
+}
+
 #[path = "model/faults.rs"]
 mod faults;

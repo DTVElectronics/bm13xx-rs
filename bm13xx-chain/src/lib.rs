@@ -2169,15 +2169,25 @@ impl<
 
     /// ## Enable Version Rolling in chips
     ///
-    /// Enable Hardware Version Rolling with the given version mask.
+    /// Enable Hardware Version Rolling with the given version mask, or change the mask once it is
+    /// enabled: the chips roll the new bits from their next job on.
+    ///
+    /// ### Errors
+    ///
+    /// - I/O error
+    /// - Unsupported: the chips do not roll the version
     pub async fn enable_version_rolling(
         &mut self,
         mask: u32,
     ) -> Result<(), U::Error, OB::Error, OR::Error> {
-        if self.version_rolling_mask.is_none() {
+        if self.version_rolling_mask != Some(mask) {
             let (asic_cnt, interval) = (self.asic_cnt, self.asic_addr_interval);
-            self.run(|a| a.set_version_rolling_next(mask, asic_cnt, interval))
-                .await?;
+            if !self
+                .run(|a| a.set_version_rolling_next(mask, asic_cnt, interval))
+                .await?
+            {
+                return Err(Error::Unsupported);
+            }
             // the chips may not be at the frequency of the chain
             let (common, top) = (self.asic.hash_freq(), self.top_chip_freq());
             if top != common {
@@ -2185,15 +2195,17 @@ impl<
                     .await?;
             }
             // only once all is written, for the operation to run again if a write broke
-            self.version_rolling_mask = Some(mask);
+            let first = self.version_rolling_mask.replace(mask).is_none();
             self.counting_freq = top;
+            if first {
+                // when hw version rolling is enabled, the small cores split version_space and not nonce_space anymore
+                self.chip_nonce_space <<= self
+                    .asic
+                    .core_small_core_count()
+                    .next_power_of_two()
+                    .ilog2();
+            }
             self.delay.delay_ms(100).await;
-            // when hw version rolling is enabled, the small cores split version_space and not nonce_space anymore
-            self.chip_nonce_space <<= self
-                .asic
-                .core_small_core_count()
-                .next_power_of_two()
-                .ilog2();
         }
         Ok(())
     }
