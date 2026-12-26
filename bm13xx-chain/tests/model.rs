@@ -893,3 +893,33 @@ async fn the_ticket_mask_changes_while_mining() {
     assert!(!mine(&mut chain, &board, 10).await.is_empty());
     board.assert_clean();
 }
+
+#[tokio::test]
+async fn registers_are_read_among_the_nonces() {
+    const S: Setup = Setup {
+        bauds: &[1_000_000],
+        mhz: 500,
+        split: true,
+    };
+    let (mut chain, board) = bring_up(bm1370::BM1370::default(), bm1370::model::Bm1370, 4, S).await;
+    mine(&mut chain, &board, 5).await;
+    board.hashes_per_ms.set(1_000);
+    chain.send_read_register(None, 0x14).await.unwrap();
+    chain.send_read_register(Some(2), 0x08).await.unwrap();
+    let (mut nonces, mut read) = (0, vec![]);
+    for _ in 0..20 {
+        board.run(1_000_000);
+        while let Some(response) = chain.poll_response().await.unwrap() {
+            match response {
+                ResponseType::Reg(r) => read.push((r.chip_addr, r.reg_addr, r.reg_value)),
+                _ => nonces += 1,
+            }
+        }
+    }
+    read.sort();
+    let mask = |chip: u8| (chip * 64, 0x14, 0xFF);
+    let pll = (128, 0x08, board.register(2, 0x08));
+    assert_eq!(read, [mask(0), mask(1), pll, mask(2), mask(3)]);
+    assert!(nonces > 10);
+    board.assert_clean();
+}

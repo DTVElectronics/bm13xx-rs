@@ -532,6 +532,24 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         self.wait_register(chip_addr, reg_addr).await
     }
 
+    /// ## Ask one asic, or all, for a register, without waiting for the answer
+    ///
+    /// Reads `reg_addr` of the asic at `asic_index`, or of every asic (`None`), each answering in
+    /// turn. The answers come from [`Chain::poll_response`] among the nonces, as
+    /// [`ResponseType::Reg`] with the chip address and the register: a chain that mines can read its
+    /// registers often without holding up its nonces and jobs, as [`Chain::read_register`] does.
+    pub async fn send_read_register(
+        &mut self,
+        asic_index: Option<usize>,
+        reg_addr: u8,
+    ) -> Result<(), U::Error, OB::Error, OR::Error> {
+        let dest = asic_index.map_or(Destination::All, |i| {
+            Destination::Chip((i * self.asic_addr_interval) as u8)
+        });
+        let cmd = Command::read_reg(reg_addr, dest);
+        self.uart.write_all(&cmd).await.map_err(Error::Io)
+    }
+
     /// ## Read the hash counter of one asic
     ///
     /// The total of the chip's hash-domain counters: one count per [`HASHES_PER_COUNT`] hashes,
