@@ -15,6 +15,8 @@ pub enum Error<IO, B, R> {
     UnexpectedAsic { chip_ident: ChipIdentification },
     /// We enumerated an empty chain
     EmptyChain,
+    /// We enumerated more ASICs than the `Chain` can hold
+    TooManyAsics { asic_cnt: usize },
     /// The BM13xx protocol returned an error
     #[from]
     Protocol(bm13xx_protocol::Error),
@@ -61,6 +63,10 @@ impl<IO: core::fmt::Debug, B: core::fmt::Debug, R: core::fmt::Debug> core::fmt::
                 .field("chip_ident", &format_args!("{:x?}", chip_ident))
                 .finish(),
             Error::EmptyChain => f.debug_struct("EmptyChain").finish(),
+            Error::TooManyAsics { asic_cnt } => f
+                .debug_struct("TooManyAsics")
+                .field("asic_cnt", asic_cnt)
+                .finish(),
             Error::Protocol(protocol_err) => f.debug_tuple("Protocol").field(protocol_err).finish(),
             Error::Io(io_err) => f.debug_tuple("Io").field(io_err).finish(),
             Error::Busy(gpio_err) => f.debug_tuple("Busy").field(gpio_err).finish(),

@@ -1478,5 +1478,44 @@ async fn an_unexpected_chip_leaves_no_reply() {
     assert_eq!(chain.asic_cnt, 64);
 }
 
+/// A chain holds the memory of the chips its type tells, and takes no more of them.
+#[tokio::test]
+async fn a_chain_is_as_large_as_told() {
+    type Sized<const N: usize> =
+        Chain<bm1370::BM1370, Uart<Bm1370>, Busy<Bm1370>, Reset<Bm1370>, Delay<Bm1370>, N>;
+    use bm1370::model::Bm1370;
+    let chip = (size_of::<Sized<256>>() - size_of::<Sized<128>>()) / 128;
+    assert!(
+        chip <= if cfg!(feature = "nonce-check") {
+            26
+        } else {
+            22
+        }
+    );
+
+    let board = Board::new(Bm1370, 4);
+    let uart = || Uart {
+        board: board.clone(),
+        baudrate: 115_200,
+    };
+    let (busy, reset, delay) = (
+        || Busy(board.clone()),
+        || Reset(board.clone()),
+        || Delay(board.clone()),
+    );
+    let asic = bm1370::BM1370::default;
+    let chain: Result<Sized<3>, _> =
+        Chain::enumerate_sized(asic(), uart(), busy(), reset(), delay()).await;
+    let error = bm13xx_chain::Error::TooManyAsics { asic_cnt: 4 };
+    assert_eq!(chain.err(), Some(error));
+    let mut chain: Sized<4> = Chain::enumerate_sized(asic(), uart(), busy(), reset(), delay())
+        .await
+        .unwrap();
+    assert_eq!(chain.asic_cnt, 4);
+    chain.init(256).await.unwrap();
+    chain.set_hash_freq(HertzU64::MHz(400)).await.unwrap();
+    assert_eq!(mhz(&board), [400.0; 4]);
+}
+
 #[path = "model/faults.rs"]
 mod faults;

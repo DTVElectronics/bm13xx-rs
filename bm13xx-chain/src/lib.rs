@@ -345,9 +345,13 @@ pub const MAX_HASH_DOMAINS: usize = 8;
 const NONCE_BITS: u32 = u32::BITS;
 const CHIP_ADDR_BITS: u32 = u8::BITS;
 
+/// ## A chain of asics
+///
+/// It holds the memory of `N` chips, whatever [`Chain::enumerate`] finds: see
+/// [`Chain::enumerate_sized`] for less than the most a chain can have.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Chain<A, U, OB, OR, D> {
+pub struct Chain<A, U, OB, OR, D, const N: usize = MAX_ASIC_CNT> {
     pub asic_cnt: usize,
     asic: A,
     pub asic_addr_interval: usize,
@@ -376,16 +380,16 @@ pub struct Chain<A, U, OB, OR, D> {
     version_rolling_mask: Option<u32>,
     chip_nonce_space: usize,
     /// Hash frequency of each chip.
-    chip_freqs: Vec<HertzU64, MAX_ASIC_CNT>,
+    chip_freqs: Vec<HertzU64, N>,
     /// Hash frequency each chip keeps whatever that of the chain, in Hz.
-    chip_own_freqs: Vec<Option<NonZeroU32>, MAX_ASIC_CNT>,
+    chip_own_freqs: Vec<Option<NonZeroU32>, N>,
     /// What is known of the settings of each chip.
-    settings: Settings,
+    settings: Settings<N>,
     /// Hash frequency the chips' hash counting number is for, once version rolling has set it: at
     /// least the one asked of each chip. The PLL may end 0.3 % over it, within the number's margin.
     counting_freq: HertzU64,
     /// Nonces received from each chip since the last clear.
-    chip_nonces: Vec<u32, MAX_ASIC_CNT>,
+    chip_nonces: Vec<u32, N>,
     /// Difficulty of the ticket mask the chips use.
     ticket_difficulty: u32,
     /// Jobs sent, by job ID.
@@ -393,7 +397,7 @@ pub struct Chain<A, U, OB, OR, D> {
     jobs: [Option<Job>; 32],
     /// Nonces from each chip that do not meet the ticket mask since the last clear.
     #[cfg(feature = "nonce-check")]
-    chip_hw_errors: Vec<u32, MAX_ASIC_CNT>,
+    chip_hw_errors: Vec<u32, N>,
 }
 
 impl<
@@ -403,6 +407,45 @@ impl<
         OR: OutputPin,
         D: DelayNs,
     > Chain<A, U, OB, OR, D>
+{
+    /// ## Enumerate all asics on the chain
+    ///
+    /// Sets the `asic_addr_interval` to the largest power of two that fits all the asics enumerated
+    /// in the 8-bit chip address space, as the stock firmware does (2 for 65 to 128 asics).
+    ///
+    /// The chips are those of `asic`, or any of a list with a chip model made by
+    /// [`any_asic!`](bm13xx_asic::any_asic). After an error the replies of all the chips have been
+    /// received, for the chain to be enumerated again with another chip model.
+    ///
+    /// ### Errors
+    ///
+    /// - I/O error
+    /// - Gpio error
+    /// - Unexpected response
+    /// - Bad register response
+    /// - Unexpected asic
+    /// - Protocol error
+    /// - Empty chain
+    /// - Too many asics
+    pub async fn enumerate(
+        asic: A,
+        uart: U,
+        busy: OB,
+        reset: OR,
+        delay: D,
+    ) -> Result<Self, U::Error, OB::Error, OR::Error> {
+        Self::enumerate_sized(asic, uart, busy, reset, delay).await
+    }
+}
+
+impl<
+        A: Asic + Clone,
+        U: Read + ReadReady + Write + Baud,
+        OB: OutputPin,
+        OR: OutputPin,
+        D: DelayNs,
+        const N: usize,
+    > Chain<A, U, OB, OR, D, N>
 {
     /// Writes a command, at the rate the chips are at.
     async fn write(&mut self, cmd: &[u8]) -> Result<(), U::Error, OB::Error, OR::Error> {
@@ -1469,32 +1512,22 @@ impl<
             .await
     }
 
-    /// ## Enumerate all asics on the chain
+    /// ## Enumerate all asics on a chain of at most `N`
     ///
-    /// Sets the `asic_addr_interval` to the largest power of two that fits all the asics enumerated
-    /// in the 8-bit chip address space, as the stock firmware does (2 for 65 to 128 asics).
+    /// As [`Chain::enumerate`], for a `Chain` that takes the memory of `N` chips instead of 256:
     ///
-    /// The chips are those of `asic`, or any of a list with a chip model made by
-    /// [`any_asic!`](bm13xx_asic::any_asic). After an error the replies of all the chips have been
-    /// received, for the chain to be enumerated again with another chip model.
-    ///
-    /// ### Errors
-    ///
-    /// - I/O error
-    /// - Gpio error
-    /// - Unexpected response
-    /// - Bad register response
-    /// - Unexpected asic
-    /// - Protocol error
-    /// - Empty chain
-    pub async fn enumerate(
+    /// ```ignore
+    /// let chain: Chain<_, _, _, _, _, 16> =
+    ///     Chain::enumerate_sized(BM1370::default(), uart, busy, reset, delay).await?;
+    /// ```
+    pub async fn enumerate_sized(
         asic: A,
         uart: U,
         busy: OB,
         reset: OR,
         delay: D,
     ) -> Result<Self, U::Error, OB::Error, OR::Error> {
-        let mut chain = Chain::<A, U, OB, OR, D> {
+        let mut chain = Self {
             asic_cnt: 0,
             asic,
             asic_addr_interval: 0,
@@ -1591,6 +1624,9 @@ impl<
         }
         if asic_cnt == 0 {
             return Err(Error::EmptyChain);
+        }
+        if asic_cnt > N.min(MAX_ASIC_CNT) {
+            return Err(Error::TooManyAsics { asic_cnt });
         }
         debug!("Enumerated {} asics", asic_cnt);
         chain.asic_addr_interval =

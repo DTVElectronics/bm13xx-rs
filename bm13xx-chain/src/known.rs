@@ -5,8 +5,6 @@ use bm13xx_asic::register::{
 };
 use heapless::Vec;
 
-use crate::MAX_ASIC_CNT;
-
 /// ## What is known of a setting of a chip
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -92,11 +90,11 @@ fn state_of(states: u16, setting: Setting) -> u16 {
 /// each value is kept once, that of `PLL0Parameter` for each chip.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub(crate) struct Settings {
+pub(crate) struct Settings<const N: usize> {
     values: [u32; Setting::ALL.len()],
-    plls: Vec<u32, MAX_ASIC_CNT>,
+    plls: Vec<u32, N>,
     /// Two bits for each setting of each chip.
-    states: Vec<u16, MAX_ASIC_CNT>,
+    states: Vec<u16, N>,
 }
 
 /// A write of a setting to one chip, or to all.
@@ -125,7 +123,7 @@ impl SettingWrite {
     }
 }
 
-impl Settings {
+impl<const N: usize> Settings<N> {
     /// The settings of `asic_cnt` chips, all unknown.
     pub(crate) fn new(asic_cnt: usize) -> Self {
         Self {
@@ -214,7 +212,7 @@ mod tests {
     use super::*;
     use bm13xx_protocol::command::{Command, Destination};
 
-    fn write(settings: &mut Settings, setting: Setting, value: u32, dest: Destination) {
+    fn write(settings: &mut Settings<4>, setting: Setting, value: u32, dest: Destination) {
         let cmd = Command::write_reg(setting.reg_addr(), value, dest);
         let write = SettingWrite::of(&cmd).unwrap();
         settings.write_starts(write, 64);
@@ -223,7 +221,7 @@ mod tests {
 
     #[test]
     fn a_write_sets_the_chips_it_goes_to() {
-        let mut settings = Settings::new(3);
+        let mut settings = Settings::<4>::new(3);
         for setting in Setting::ALL {
             assert_eq!(settings.get(1, setting), Known::Unknown);
             write(&mut settings, setting, 5, Destination::All);
@@ -240,7 +238,7 @@ mod tests {
 
     #[test]
     fn a_shared_value_never_stands_for_another() {
-        let mut settings = Settings::new(2);
+        let mut settings = Settings::<4>::new(2);
         write(&mut settings, Setting::TicketMask, 5, Destination::Chip(0));
         assert_eq!(settings.get(0, Setting::TicketMask), Known::Assumed(5));
         assert_eq!(settings.get(1, Setting::TicketMask), Known::Unknown);
