@@ -8,7 +8,7 @@ use std::rc::Rc;
 use bm13xx_asic::core_register::ProcessMonitorSelect;
 use bm13xx_asic::Asic;
 use bm13xx_chain::pattern::{KnownNonce, KnownNonceReport, BITCOIN_BLOCKS_0_TO_2};
-use bm13xx_chain::{Baud, Chain, HashFreqRamp};
+use bm13xx_chain::{Baud, Chain, HashFreqRamp, Sensor, SensorRead};
 use bm13xx_model::{Chain as Chips, JobFormat, Model};
 use bm13xx_protocol::response::{JobVersionResponse, ResponseType};
 use embedded_hal::digital::OutputPin;
@@ -150,7 +150,7 @@ impl<M: Model> DelayNs for Delay<M> {
 type Driver<A, M> = Chain<A, Uart<M>, Busy<M>, Reset<M>, Delay<M>>;
 
 /// The chain of `board`, enumerated by the driver.
-async fn connect<A: Asic, M: Model>(asic: A, board: &Rc<Board<M>>) -> Driver<A, M> {
+async fn connect<A: Asic + Clone, M: Model>(asic: A, board: &Rc<Board<M>>) -> Driver<A, M> {
     let uart = Uart {
         board: board.clone(),
         baudrate: 115_200,
@@ -167,7 +167,7 @@ async fn connect<A: Asic, M: Model>(asic: A, board: &Rc<Board<M>>) -> Driver<A, 
 }
 
 /// A chain of `count` chips, enumerated by the driver.
-async fn enumerate<A: Asic, M: Model>(
+async fn enumerate<A: Asic + Clone, M: Model>(
     asic: A,
     model: M,
     count: usize,
@@ -197,7 +197,7 @@ fn header(known: &KnownNonce) -> [u8; 80] {
 }
 
 /// What the driver counted for chip `index`, whether or not it checks the nonces.
-fn counted<A: Asic, M: Model>(chain: &Driver<A, M>, index: usize) -> u32 {
+fn counted<A: Asic + Clone, M: Model>(chain: &Driver<A, M>, index: usize) -> u32 {
     let count = chain.chip_nonce_counts()[index];
     #[cfg(feature = "nonce-check")]
     let count = count + chain.chip_hw_error_counts()[index];
@@ -208,7 +208,7 @@ fn counted<A: Asic, M: Model>(chain: &Driver<A, M>, index: usize) -> u32 {
 const EASY_BITS: u32 = 10;
 
 /// Sends the work of a block and lets the chips hash it for `ms`: the nonces they return.
-async fn mine<A: Asic, M: Model>(
+async fn mine<A: Asic + Clone, M: Model>(
     chain: &mut Driver<A, M>,
     board: &Board<M>,
     ms: u32,
@@ -262,7 +262,7 @@ struct Setup {
 }
 
 /// A chain of `count` chips brought up as a miner does, ready for the work of a block.
-async fn bring_up<A: Asic, M: Model>(
+async fn bring_up<A: Asic + Clone, M: Model>(
     asic: A,
     model: M,
     count: usize,
@@ -314,7 +314,7 @@ async fn bring_up<A: Asic, M: Model>(
 
 /// Runs the driver's known nonce test on chips that find the nonces of the blocks, and checks
 /// its report against what each chip returned.
-async fn known_nonces<A: Asic, M: Model>(
+async fn known_nonces<A: Asic + Clone, M: Model>(
     chain: &mut Driver<A, M>,
     board: &Board<M>,
 ) -> KnownNonceReport {
@@ -343,7 +343,7 @@ async fn known_nonces<A: Asic, M: Model>(
 }
 
 /// The driver gave every nonce to the chip that returned it.
-fn assert_attribution<A: Asic, M: Model>(chain: &Driver<A, M>, board: &Board<M>) {
+fn assert_attribution<A: Asic + Clone, M: Model>(chain: &Driver<A, M>, board: &Board<M>) {
     for index in 0..chain.asic_cnt {
         let returned = board.chips.borrow().chip(index).unwrap().nonces();
         assert_eq!(counted(chain, index), returned, "chip {index}");
@@ -351,7 +351,7 @@ fn assert_attribution<A: Asic, M: Model>(chain: &Driver<A, M>, board: &Board<M>)
 }
 
 /// The driver reads the temperature each die is at.
-async fn check_die_temperatures<A: Asic, M: Model>(
+async fn check_die_temperatures<A: Asic + Clone, M: Model>(
     chain: &mut Driver<A, M>,
     board: &Board<M>,
     tolerance: f32,
@@ -374,7 +374,10 @@ async fn check_die_temperatures<A: Asic, M: Model>(
 }
 
 /// The driver reads the voltage on each supply channel of a chip's ADC.
-async fn check_supply_voltages<A: Asic, M: Model>(chain: &mut Driver<A, M>, board: &Board<M>) {
+async fn check_supply_voltages<A: Asic + Clone, M: Model>(
+    chain: &mut Driver<A, M>,
+    board: &Board<M>,
+) {
     let index = chain.asic_cnt - 1;
     for channel in 0..4u8 {
         let millivolts = 265.0 + 17.5 * f32::from(channel);
@@ -397,7 +400,10 @@ async fn check_supply_voltages<A: Asic, M: Model>(chain: &mut Driver<A, M>, boar
 }
 
 /// The driver reads hash counters that advance at the hash rate of the chips.
-async fn check_hash_counters<A: Asic, M: Model>(chain: &mut Driver<A, M>, board: &Board<M>) {
+async fn check_hash_counters<A: Asic + Clone, M: Model>(
+    chain: &mut Driver<A, M>,
+    board: &Board<M>,
+) {
     const HASHES_PER_COUNT: f64 = 4_294_967_296.0;
     // the domains of a chip, at the same rate, count together
     let tolerance = board.chips.borrow().model().hash_domain_count() as f64 + 0.5;
@@ -419,7 +425,10 @@ async fn check_hash_counters<A: Asic, M: Model>(chain: &mut Driver<A, M>, board:
 }
 
 /// The driver reads a hash counter per hash domain, which add up to the chip's.
-async fn check_hash_domain_counters<A: Asic, M: Model>(chain: &mut Driver<A, M>, board: &Board<M>) {
+async fn check_hash_domain_counters<A: Asic + Clone, M: Model>(
+    chain: &mut Driver<A, M>,
+    board: &Board<M>,
+) {
     for index in 0..chain.asic_cnt {
         let domains = chain
             .read_hash_domain_counters(index)
@@ -441,7 +450,7 @@ async fn check_hash_domain_counters<A: Asic, M: Model>(chain: &mut Driver<A, M>,
 
 /// The driver reads the registers of the cores: hash clocks, process monitors, gold tickets.
 /// Returns the gold tickets of the chain.
-async fn check_core_reads<A: Asic, M: Model>(
+async fn check_core_reads<A: Asic + Clone, M: Model>(
     chain: &mut Driver<A, M>,
     board: &Board<M>,
     mhz: u64,
@@ -501,7 +510,7 @@ fn sweeps<M: Model>(board: &Board<M>, count: usize, mhz: Option<u64>) -> Vec<u64
 
 /// A chain that mines goes from 200 to 500 MHz and back between its jobs: no core ever goes
 /// beyond its chip's `share` of its nonces.
-async fn check_ramps_while_mining<A: Asic, M: Model>(asic: A, model: M, share: u64) {
+async fn check_ramps_while_mining<A: Asic + Clone, M: Model>(asic: A, model: M, share: u64) {
     let setup = Setup {
         bauds: &[1_000_000],
         mhz: 200,
@@ -849,7 +858,7 @@ async fn enumerates_the_chips_before_a_break() {
 
 /// Frequencies the PLL does not reach, or only through some it does not reach, 6.25 MHz apart: the
 /// chips end as close as it goes and never move by much more than a step.
-async fn check_unreachable_frequencies<A: Asic, M: Model>(asic: A, model: M) {
+async fn check_unreachable_frequencies<A: Asic + Clone, M: Model>(asic: A, model: M) {
     let (mut chain, board) = enumerate(asic, model, 2).await;
     chain.init(256).await.unwrap();
     // the first write of the dividers of a BM1397, as on a stock T17, moves its clock at once
@@ -923,3 +932,41 @@ async fn registers_are_read_among_the_nonces() {
     assert!(nonces > 10);
     board.assert_clean();
 }
+
+/// A die temperature is read between the steps of a frequency change, and both end.
+#[tokio::test]
+async fn a_sensor_is_read_during_a_frequency_change() {
+    let setup = Setup {
+        bauds: &[1_000_000],
+        mhz: 500,
+        split: true,
+    };
+    let (mut chain, board) =
+        bring_up(bm1370::BM1370::default(), bm1370::model::Bm1370, 4, setup).await;
+    board.chips.borrow_mut().set_die_temperature(1, 61.0);
+    let mut ramp = HashFreqRamp::new(HertzU64::MHz(400));
+    let mut read = SensorRead::new(1, Sensor::DieTemp);
+    let (mut ramping, mut value) = (true, None);
+    for _ in 0..200 {
+        if ramping {
+            match chain.hash_freq_step(&mut ramp).await.unwrap() {
+                Some(step) => board.run(u64::from(step.delay_ms) * 1_000_000),
+                None => ramping = false,
+            }
+        }
+        if value.is_none() {
+            value = chain.sensor_step(&mut read).await.unwrap();
+        }
+    }
+    assert!(!ramping);
+    let celsius = value.flatten().unwrap();
+    assert!((celsius - 61.0).abs() < 0.2, "{celsius} °C");
+    for index in 0..4 {
+        let hz = board.chips.borrow().core_frequency_hz(index, 0);
+        assert_eq!(hz, 400_000_000, "chip {index}");
+    }
+    board.assert_clean();
+}
+
+#[path = "model/faults.rs"]
+mod faults;

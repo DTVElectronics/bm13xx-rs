@@ -85,7 +85,7 @@ use bm13xx_asic::{
         ChipIdentification, CoreRegisterControl, CoreRegisterValueV2, I2CControl,
         OrderedClockMonitor, PLL0Parameter, Register, TicketMask,
     },
-    Asic, CmdDelay, SensorStep,
+    Asic, CmdDelay, SensorStep, SequenceStep,
 };
 use bm13xx_protocol::{
     command::{Command, Destination},
@@ -122,6 +122,11 @@ const I2C_POLLS: usize = 16;
 /// Values read by one sensor reading sequence.
 const SENSOR_SAMPLES: usize = 64;
 
+/// Sent after a broken write, for the chips to be done with the part of a command they may have
+/// received: longer than any command, and not the end of one, whose CRC5 byte is below 0x20. Zeros
+/// could end one, with a CRC5 that happens to be 0.
+const TX_FLUSH: [u8; 160] = [0xFF; 160];
+
 /// Largest number of chips in a chain: a chip address is one byte.
 pub const MAX_ASIC_CNT: usize = 256;
 
@@ -141,8 +146,9 @@ pub enum Sensor {
 /// uses ([`Chain::poll_response`], [`Chain::send_job`]) go on between the steps instead of waiting
 /// for the whole reading (about 2.5 s for a BM1370's die temperature).
 ///
-/// The chip model holds the reading's progress: run it to its end before another sensor reading,
-/// and run none of the chip model's other sequences (init, baud rate, frequency…) in between.
+/// The reading holds its own progress: the chain's other changes (frequency, baud rate…) may run in
+/// between, and the step that returned an error is to run again. Two readings of the same asic
+/// share its converter: run one after the other.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SensorRead {
@@ -150,6 +156,7 @@ pub struct SensorRead {
     sensor: Sensor,
     samples: Vec<u32, SENSOR_SAMPLES>,
     answered: bool,
+    seq: SequenceStep,
 }
 
 impl SensorRead {
@@ -160,6 +167,7 @@ impl SensorRead {
             sensor,
             samples: Vec::new(),
             answered: true,
+            seq: SequenceStep::None,
         }
     }
 
@@ -176,13 +184,13 @@ impl SensorRead {
 ///
 /// [`Chain::hash_freq_step`] runs it a command at a time, so that the chain goes on mining between
 /// the steps ([`Chain::send_job`], [`Chain::poll_response`]). It can be given up between two steps
-/// for a change to another frequency. Run it neither during a [`SensorRead`] nor during another
-/// sequence of the chip model.
+/// for a change to another frequency, and the step that returned an error is to run again.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct HashFreqRamp {
     target: HertzU64,
     stage: RampStage,
+    seq: SequenceStep,
 }
 
 #[derive(Debug, PartialEq)]
@@ -203,6 +211,7 @@ impl HashFreqRamp {
         Self {
             target,
             stage: RampStage::Start,
+            seq: SequenceStep::None,
         }
     }
 
@@ -252,6 +261,8 @@ pub struct Chain<A, U, OB, OR, D> {
     pub asic_addr_interval: usize,
     domain_cnt: usize,
     uart: U,
+    /// The last write did not end: the chips may have received a part of a command.
+    tx_broken: bool,
     rx_buf: [u8; RX_BUF_SIZE],
     rx_free_pos: usize,
     rx_dropped: usize,
@@ -282,13 +293,59 @@ pub struct Chain<A, U, OB, OR, D> {
     chip_hw_errors: Vec<u32, MAX_ASIC_CNT>,
 }
 
-impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, D: DelayNs>
-    Chain<A, U, OB, OR, D>
+impl<
+        A: Asic + Clone,
+        U: Read + ReadReady + Write + Baud,
+        OB: OutputPin,
+        OR: OutputPin,
+        D: DelayNs,
+    > Chain<A, U, OB, OR, D>
 {
-    async fn send(&mut self, step: CmdDelay) -> Result<(), U::Error, OB::Error, OR::Error> {
-        self.uart.write_all(&step.cmd).await.map_err(Error::Io)?;
-        self.delay.delay_ms(step.delay_ms).await;
+    /// Writes a command, after what ends the previous one if its write did not.
+    async fn write(&mut self, cmd: &[u8]) -> Result<(), U::Error, OB::Error, OR::Error> {
+        // stays so if the write fails or the caller gives it up
+        if core::mem::replace(&mut self.tx_broken, true) {
+            self.uart.write_all(&TX_FLUSH).await.map_err(Error::Io)?;
+        }
+        self.uart.write_all(cmd).await.map_err(Error::Io)?;
+        self.tx_broken = false;
         Ok(())
+    }
+
+    /// Writes the next command of a command list, `seq` being its progress. Returns the delay that
+    /// follows it, `None` at the end of the list.
+    ///
+    /// The chip model and `seq` only move on once the command is written: the same command comes
+    /// next after an error, or if the caller gave up.
+    async fn step(
+        &mut self,
+        seq: &mut SequenceStep,
+        next: impl FnOnce(&mut A) -> Option<CmdDelay>,
+    ) -> Result<Option<u32>, U::Error, OB::Error, OR::Error> {
+        let mut asic = self.asic.clone();
+        *asic.sequence_mut() = seq.clone();
+        let step = next(&mut asic);
+        if let Some(step) = &step {
+            self.write(&step.cmd).await?;
+        }
+        *seq = core::mem::take(asic.sequence_mut());
+        self.asic = asic;
+        Ok(step.map(|step| step.delay_ms))
+    }
+
+    /// Runs a command list from its first command to its end, waiting after each. Returns whether
+    /// it has any.
+    async fn run(
+        &mut self,
+        next: impl Fn(&mut A) -> Option<CmdDelay>,
+    ) -> Result<bool, U::Error, OB::Error, OR::Error> {
+        let mut seq = SequenceStep::None;
+        let mut sent = false;
+        while let Some(delay_ms) = self.step(&mut seq, &next).await? {
+            self.delay.delay_ms(delay_ms).await;
+            sent = true;
+        }
+        Ok(sent)
     }
 
     /// ## Get the rolling duration
@@ -537,7 +594,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
     ) -> Result<Option<u32>, U::Error, OB::Error, OR::Error> {
         let chip_addr = (asic_index * self.asic_addr_interval) as u8;
         let cmd = Command::read_reg(reg_addr, Destination::Chip(chip_addr));
-        self.uart.write_all(&cmd).await.map_err(Error::Io)?;
+        self.write(&cmd).await?;
         self.wait_register(chip_addr, reg_addr).await
     }
 
@@ -556,7 +613,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
             Destination::Chip((i * self.asic_addr_interval) as u8)
         });
         let cmd = Command::read_reg(reg_addr, dest);
-        self.uart.write_all(&cmd).await.map_err(Error::Io)
+        self.write(&cmd).await
     }
 
     /// ## Read the hash counter of one asic
@@ -620,7 +677,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
             let value = if enable { value | bits } else { value & !bits };
             let chip_addr = (asic_index * self.asic_addr_interval) as u8;
             let cmd = Command::write_reg(reg_addr, value, Destination::Chip(chip_addr));
-            self.uart.write_all(&cmd).await.map_err(Error::Io)?;
+            self.write(&cmd).await?;
         }
         Ok(true)
     }
@@ -670,7 +727,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
             control,
             Destination::Chip(chip_addr),
         );
-        self.uart.write_all(&cmd).await.map_err(Error::Io)?;
+        self.write(&cmd).await?;
         let mut answered = 0;
         let mut quiet_us = 0;
         while answered < expected {
@@ -729,7 +786,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
             control,
             Destination::Chip(chip_addr),
         );
-        self.uart.write_all(&cmd).await.map_err(Error::Io)
+        self.write(&cmd).await
     }
 
     /// ## Get whether the cores of one asic answer
@@ -888,15 +945,22 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
     ) -> Result<Option<Option<f32>>, U::Error, OB::Error, OR::Error> {
         let chip_addr = (read.asic_index * self.asic_addr_interval) as u8;
         let dest = Destination::Chip(chip_addr);
+        let mut asic = self.asic.clone();
+        *asic.sequence_mut() = read.seq.clone();
         let step = match read.sensor {
-            Sensor::DieTemp => self.asic.die_temp_next(dest),
-            Sensor::SupplyVoltage(channel) => self.asic.supply_voltage_next(dest, channel),
+            Sensor::DieTemp => asic.die_temp_next(dest),
+            Sensor::SupplyVoltage(channel) => asic.supply_voltage_next(dest, channel),
         };
+        let seq = core::mem::take(asic.sequence_mut());
         match step {
-            Some(SensorStep::Write(cmd)) => self.send(cmd).await?,
+            Some(SensorStep::Write(step)) => {
+                self.write(&step.cmd).await?;
+                self.asic = asic;
+                self.delay.delay_ms(step.delay_ms).await;
+            }
             Some(SensorStep::Read { reg_addr, delay_ms }) => {
                 let cmd = Command::read_reg(reg_addr, dest);
-                self.uart.write_all(&cmd).await.map_err(Error::Io)?;
+                self.write(&cmd).await?;
                 self.delay.delay_ms(delay_ms).await;
                 match self.wait_register(chip_addr, reg_addr).await? {
                     Some(value) => {
@@ -919,6 +983,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
                 return Ok(Some(value));
             }
         }
+        read.seq = seq;
         Ok(None)
     }
 
@@ -948,12 +1013,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         asic_index: usize,
     ) -> Result<(), U::Error, OB::Error, OR::Error> {
         let dest = Destination::Chip((asic_index * self.asic_addr_interval) as u8);
-        let mut sent = false;
-        while let Some(step) = self.asic.i2c_master_enable_next(dest) {
-            self.send(step).await?;
-            sent = true;
-        }
-        if sent {
+        if self.run(|a| a.i2c_master_enable_next(dest)).await? {
             Ok(())
         } else {
             Err(Error::Unsupported)
@@ -969,7 +1029,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
     ) -> Result<Option<I2CControl>, U::Error, OB::Error, OR::Error> {
         let dest = Destination::Chip((asic_index * self.asic_addr_interval) as u8);
         let cmd = Command::write_reg(I2CControl::ADDR, ctrl.0, dest);
-        self.uart.write_all(&cmd).await.map_err(Error::Io)?;
+        self.write(&cmd).await?;
         for _ in 0..I2C_POLLS {
             self.delay.delay_ms(1).await;
             match self.read_register(asic_index, I2CControl::ADDR).await? {
@@ -1132,6 +1192,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
             asic_addr_interval: 0,
             domain_cnt: 1,
             uart,
+            tx_broken: false,
             rx_buf: [0; RX_BUF_SIZE],
             rx_free_pos: 0,
             rx_dropped: 0,
@@ -1156,7 +1217,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         chain.delay.delay_ms(10).await;
         chain.busy.set_low().map_err(Error::Busy)?;
         let cmd = Command::read_reg(ChipIdentification::ADDR, Destination::All);
-        chain.uart.write_all(&cmd).await.map_err(Error::Io)?;
+        chain.write(&cmd).await?;
 
         let mut asic_cnt = 0;
         // `poll_response` can return None while replies are still coming, so only stop once
@@ -1212,22 +1273,20 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         let core_reset = chain.asic.core_reset_at_enumeration();
         if core_reset {
             chain.delay.delay_ms(100).await;
-            while let Some(step) = chain.asic.reset_core_next(Destination::All) {
-                chain.send(step).await?;
-            }
+            chain.run(|a| a.reset_core_next(Destination::All)).await?;
         }
         let cmd = Command::chain_inactive();
-        chain.uart.write_all(&cmd).await.map_err(Error::Io)?;
+        chain.write(&cmd).await?;
         if !core_reset {
             chain.delay.delay_ms(2).await;
-            chain.uart.write_all(&cmd).await.map_err(Error::Io)?;
+            chain.write(&cmd).await?;
             chain.delay.delay_ms(2).await;
-            chain.uart.write_all(&cmd).await.map_err(Error::Io)?;
+            chain.write(&cmd).await?;
         }
         chain.delay.delay_ms(30).await;
         for i in 0..asic_cnt {
             let cmd = Command::set_chip_addr((i * chain.asic_addr_interval) as u8);
-            chain.uart.write_all(&cmd).await.map_err(Error::Io)?;
+            chain.write(&cmd).await?;
             chain.delay.delay_ms(10).await;
         }
         chain.delay.delay_ms(100).await;
@@ -1261,9 +1320,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
     ///
     /// Will launch the sequence of initialization steps according to the ASIC detected during enumeration.
     pub async fn init(&mut self, difficulty: u32) -> Result<(), U::Error, OB::Error, OR::Error> {
-        while let Some(step) = self.asic.init_next(difficulty) {
-            self.send(step).await?;
-        }
+        self.run(|a| a.init_next(difficulty)).await?;
         // the ticket mask keeps the largest power of two not above the difficulty
         self.ticket_difficulty = 1 << (31 - difficulty.max(1).leading_zeros());
         self.delay.delay_ms(100).await;
@@ -1283,7 +1340,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         let difficulty = difficulty.max(1);
         let mask = TicketMask::from_difficulty(difficulty).val();
         let cmd = Command::write_reg(TicketMask::ADDR, mask, Destination::All);
-        self.uart.write_all(&cmd).await.map_err(Error::Io)?;
+        self.write(&cmd).await?;
         self.ticket_difficulty = 1 << difficulty.ilog2();
         Ok(())
     }
@@ -1293,14 +1350,10 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         &mut self,
         baudrate: u32,
     ) -> Result<(), U::Error, OB::Error, OR::Error> {
-        while let Some(step) = self.asic.set_baudrate_next(
-            baudrate,
-            self.domain_cnt,
-            self.asic_cnt / self.domain_cnt,
-            self.asic_addr_interval,
-        ) {
-            self.send(step).await?;
-        }
+        let (domain_cnt, interval) = (self.domain_cnt, self.asic_addr_interval);
+        let domain_asic_cnt = self.asic_cnt / domain_cnt;
+        self.run(|a| a.set_baudrate_next(baudrate, domain_cnt, domain_asic_cnt, interval))
+            .await?;
         self.delay.delay_ms(50).await;
         self.uart.set_baudrate(baudrate);
         self.delay.delay_ms(50).await;
@@ -1310,12 +1363,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
     /// ## Reset all cores of all chip in the chain
     pub async fn reset_all_cores(&mut self) -> Result<(), U::Error, OB::Error, OR::Error> {
         for asic_i in 0..self.asic_cnt {
-            while let Some(step) = self
-                .asic
-                .reset_core_next(Destination::Chip((asic_i * self.asic_addr_interval) as u8))
-            {
-                self.send(step).await?;
-            }
+            self.reset_chip_cores(asic_i).await?;
         }
         self.delay.delay_ms(100).await;
         Ok(())
@@ -1369,18 +1417,16 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
             }
         }
         if ramp.stage != RampStage::End {
-            let mut step = self.asic.set_hash_freq_next(ramp.target);
-            if step.is_none() && ramp.stage == RampStage::Counting {
-                // the end of a change given up after its last write, not of this one
-                step = self.asic.set_hash_freq_next(ramp.target);
-            }
-            if let Some(step) = step {
-                self.uart.write_all(&step.cmd).await.map_err(Error::Io)?;
+            let target = ramp.target;
+            if let Some(delay_ms) = self
+                .step(&mut ramp.seq, |a| a.set_hash_freq_next(target))
+                .await?
+            {
                 ramp.stage = RampStage::Moving;
                 let freq = self.asic.hash_freq();
                 self.chip_freqs.iter_mut().for_each(|f| *f = freq);
                 return Ok(Some(HashFreqStep {
-                    delay_ms: step.delay_ms,
+                    delay_ms,
                     new_job: false,
                 }));
             }
@@ -1406,13 +1452,10 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
     ) -> Result<bool, U::Error, OB::Error, OR::Error> {
         let mut written = false;
         if self.version_rolling_mask.is_some() {
-            while let Some(step) =
-                self.asic
-                    .set_hash_counting_next(freq, self.asic_cnt, self.asic_addr_interval)
-            {
-                self.send(step).await?;
-                written = true;
-            }
+            let (asic_cnt, interval) = (self.asic_cnt, self.asic_addr_interval);
+            written = self
+                .run(|a| a.set_hash_counting_next(freq, asic_cnt, interval))
+                .await?;
             self.counting_freq = freq;
         }
         Ok(written)
@@ -1508,12 +1551,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
                     target
                 };
                 let dest = Destination::Chip((i * self.asic_addr_interval) as u8);
-                let mut sent = false;
-                while let Some(cmd) = self.asic.set_chip_hash_freq_next(dest, freq) {
-                    self.send(cmd).await?;
-                    sent = true;
-                }
-                if !sent {
+                if !self.run(|a| a.set_chip_hash_freq_next(dest, freq)).await? {
                     return Err(Error::Unsupported);
                 }
                 self.chip_freqs[i] = freq;
@@ -1580,9 +1618,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         asic_index: usize,
     ) -> Result<(), U::Error, OB::Error, OR::Error> {
         let dest = Destination::Chip((asic_index * self.asic_addr_interval) as u8);
-        while let Some(step) = self.asic.reset_core_next(dest) {
-            self.send(step).await?;
-        }
+        self.run(|a| a.reset_core_next(dest)).await?;
         Ok(())
     }
 
@@ -1603,12 +1639,9 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
     pub async fn split_nonce_between_chips(
         &mut self,
     ) -> Result<(), U::Error, OB::Error, OR::Error> {
-        while let Some(step) = self
-            .asic
-            .split_nonce_between_chips_next(self.asic_cnt, self.asic_addr_interval)
-        {
-            self.send(step).await?;
-        }
+        let (asic_cnt, interval) = (self.asic_cnt, self.asic_addr_interval);
+        self.run(|a| a.split_nonce_between_chips_next(asic_cnt, interval))
+            .await?;
         self.chip_nonce_space = self.asic.cno_interval()
             << (NONCE_BITS
                 - (self.asic.core_count().next_power_of_two().ilog2())
@@ -1632,19 +1665,18 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         mask: u32,
     ) -> Result<(), U::Error, OB::Error, OR::Error> {
         if self.version_rolling_mask.is_none() {
-            while let Some(step) =
-                self.asic
-                    .set_version_rolling_next(mask, self.asic_cnt, self.asic_addr_interval)
-            {
-                self.send(step).await?;
+            let (asic_cnt, interval) = (self.asic_cnt, self.asic_addr_interval);
+            self.run(|a| a.set_version_rolling_next(mask, asic_cnt, interval))
+                .await?;
+            // a chip may have been set faster than the chain
+            let (common, top) = (self.asic.hash_freq(), self.top_chip_freq());
+            if top > common {
+                self.run(|a| a.set_hash_counting_next(top, asic_cnt, interval))
+                    .await?;
             }
+            // only once all is written, for the operation to run again if a write broke
             self.version_rolling_mask = Some(mask);
-            self.counting_freq = self.asic.hash_freq();
-            let top = self.top_chip_freq();
-            if top > self.counting_freq {
-                // a chip was set faster than the chain
-                self.set_hash_counting(top).await?;
-            }
+            self.counting_freq = top.max(common);
             self.delay.delay_ms(100).await;
             // when hw version rolling is enabled, the small cores split version_space and not nonce_space anymore
             self.chip_nonce_space <<= self
@@ -1697,7 +1729,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
                 prev_block_header_hash,
                 version,
             );
-            self.uart.write_all(&cmd).await.map_err(Error::Io)?;
+            self.write(&cmd).await?;
         } else {
             let merkle_root_end =
                 u32::from_be_bytes(merkle_root[merkle_root.len() - 4..].try_into().unwrap());
@@ -1713,7 +1745,7 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
                 midstates,
                 self.asic.core_small_core_count(),
             );
-            self.uart.write_all(&cmd).await.map_err(Error::Io)?;
+            self.write(&cmd).await?;
         };
         Ok(self.job_id)
     }
@@ -1801,13 +1833,17 @@ mod tests {
     }
 
     /// One chip of `asic` at address 0 on `uart`.
-    fn chain_with<A: Asic, U>(asic: A, uart: U) -> Chain<A, U, MockPin, MockPin, MockDelay> {
+    fn chain_with<A: Asic + Clone, U>(
+        asic: A,
+        uart: U,
+    ) -> Chain<A, U, MockPin, MockPin, MockDelay> {
         Chain {
             asic_cnt: 1,
             asic,
             asic_addr_interval: 256,
             domain_cnt: 1,
             uart,
+            tx_broken: false,
             rx_buf: [0; RX_BUF_SIZE],
             rx_free_pos: 0,
             rx_dropped: 0,
@@ -1829,7 +1865,7 @@ mod tests {
         }
     }
 
-    async fn poll_all<A: Asic, U: Read + ReadReady + Write + Baud>(
+    async fn poll_all<A: Asic + Clone, U: Read + ReadReady + Write + Baud>(
         chain: &mut Chain<A, U, MockPin, MockPin, MockDelay>,
     ) -> Vec<ResponseType> {
         let mut resps = Vec::new();

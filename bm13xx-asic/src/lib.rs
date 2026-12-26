@@ -53,6 +53,10 @@ pub enum SensorStep {
 }
 
 pub trait Asic {
+    /// Progress of the command list that a `*_next()` method goes through. Each of them starts its
+    /// list again when this is the progress of another one: exchanging it lets the caller go
+    /// through several lists at once, or send a command again.
+    fn sequence_mut(&mut self) -> &mut SequenceStep;
     fn reset(&mut self);
     fn chip_id(&self) -> u16;
     /// Whether a chip identification read with this chip ID is one of these chips.

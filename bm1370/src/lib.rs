@@ -109,7 +109,7 @@ pub fn adc_to_celsius(dv0: &[u16], dv1: &[u16]) -> Option<f32> {
 }
 
 /// # BM1370
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 // #[cfg_attr(feature = "defmt", derive(defmt::Format))] // FnvIndexMap doesn't implement defmt
 pub struct BM1370 {
     seq_step: SequenceStep,
@@ -340,6 +340,10 @@ impl Default for BM1370 {
 }
 
 impl Asic for BM1370 {
+    fn sequence_mut(&mut self) -> &mut SequenceStep {
+        &mut self.seq_step
+    }
+
     /// ## Register of the hash counter
     ///
     /// `GotNonceCounter`, the total of the four hash-domain counters, one count per 2^32 hashes.

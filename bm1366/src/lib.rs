@@ -58,7 +58,7 @@ impl Default for BoardConfig {
 }
 
 /// # BM1366
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 // #[cfg_attr(feature = "defmt", derive(defmt::Format))] // FnvIndexMap doesn't implement defmt
 pub struct BM1366 {
     seq_step: SequenceStep,
@@ -265,6 +265,10 @@ impl Default for BM1366 {
 }
 
 impl Asic for BM1366 {
+    fn sequence_mut(&mut self) -> &mut SequenceStep {
+        &mut self.seq_step
+    }
+
     /// ## Register of the hash counter
     ///
     /// `GotNonceCounter`, the total of the four hash-domain counters, one count per 2^32 hashes.

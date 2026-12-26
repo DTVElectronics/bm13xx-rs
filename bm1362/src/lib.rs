@@ -25,7 +25,7 @@ pub const BM1362_PLL_ID_UART: usize = 1; // PLL1 can be used for UART Baudrate
 pub const BM1362_PLL_OUT_UART: usize = 4; // specifically PLL1_OUT4 can be used for UART Baudrate
 
 /// # BM1362
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 // #[cfg_attr(feature = "defmt", derive(defmt::Format))] // FnvIndexMap doesn't implement defmt
 pub struct BM1362 {
     seq_step: SequenceStep,
@@ -149,6 +149,10 @@ impl Default for BM1362 {
 }
 
 impl Asic for BM1362 {
+    fn sequence_mut(&mut self) -> &mut SequenceStep {
+        &mut self.seq_step
+    }
+
     /// ## Reset the Chip to default state
     fn reset(&mut self) {
         self.seq_step = SequenceStep::default();
