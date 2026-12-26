@@ -9,7 +9,10 @@ const IDLE_GAP: u32 = 10 * MS;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LinkCheck {
     stage: Stage,
+    /// Probes that were sent and not answered by all.
     attempts: u8,
+    /// Probes in a row that could not be sent.
+    failures: u8,
     filler: u8,
     filler_len: u8,
 }
@@ -38,11 +41,12 @@ impl<const N: usize> Engine<N> {
     pub(super) fn start_link_check(&mut self, now: Instant) {
         let quiet = Stage::Quiet(now.after(IDLE_GAP));
         if let Some(check) = &mut self.link {
-            // The probe itself failed.
+            // The probe itself failed. Chips may now hold a part of it, so the check cannot end
+            // before one got through.
             check.stage = quiet;
-            check.attempts += 1;
-            if check.attempts >= TRIES {
-                self.finish_link_check();
+            check.failures += 1;
+            if check.failures >= TRIES {
+                self.lose_link();
             }
             return;
         }
@@ -50,6 +54,7 @@ impl<const N: usize> Engine<N> {
         self.link = Some(LinkCheck {
             stage: quiet,
             attempts: 0,
+            failures: 0,
             filler,
             filler_len,
         });
@@ -64,6 +69,7 @@ impl<const N: usize> Engine<N> {
         let patience = REPLY_TIMEOUT + wire_micros(11 * self.count as usize, self.baud);
         if let Some(check) = &mut self.link {
             check.stage = Stage::Listen(now.after(patience));
+            check.failures = 0;
         }
     }
 

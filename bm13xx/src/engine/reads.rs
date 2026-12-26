@@ -174,6 +174,8 @@ pub(super) struct ReadLane {
     answers: u16,
     /// A register value to be put back or built upon.
     kept: u32,
+    /// A value nobody expected, which is asked for a second time.
+    doubt: Option<u32>,
 }
 
 /// What a task needs next.
@@ -201,6 +203,7 @@ impl ReadLane {
         tries: 0,
         answers: 0,
         kept: 0,
+        doubt: None,
     };
 
     pub fn expects(&self, chip: Option<usize>, register: u8) -> bool {
@@ -220,6 +223,24 @@ impl ReadLane {
 
     pub fn ask_again(&mut self) {
         self.expect = None;
+    }
+
+    /// Whether to believe a value that contradicts what is known. The checksum of a reply has only
+    /// five bits, so one chip has to say it twice. Otherwise the question is asked again.
+    pub fn believes(&mut self, value: u32) -> bool {
+        let to_all = matches!(
+            self.task,
+            Task::Register {
+                from: Chips::All,
+                ..
+            }
+        );
+        if to_all || self.doubt.take() == Some(value) {
+            return true;
+        }
+        self.doubt = Some(value);
+        self.expect = None;
+        false
     }
 
     /// Drop everything. Returns whether something was going on.

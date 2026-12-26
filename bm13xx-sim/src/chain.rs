@@ -257,6 +257,12 @@ impl Chain {
             .push_back((self.replies_sent + skip, fault));
     }
 
+    /// Nothing goes wrong with later replies and frames any more.
+    pub fn clear_faults(&mut self) {
+        self.reply_faults.clear();
+        self.lose_frames = 0;
+    }
+
     // -----------------------------------------------------------------------------------------
     // Looking inside
     // -----------------------------------------------------------------------------------------

@@ -79,14 +79,27 @@ fn registers(rig: &Rig, chip: usize) -> Vec<u32> {
         .collect()
 }
 
+/// Says which run it was if a test fails.
+struct Seed(u64, &'static str);
+
+impl Drop for Seed {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("CHAOS_SEED={} on the {}", self.0, self.1);
+        }
+    }
+}
+
 /// Commands, failed and unreported writes, bad replies, bus noise and dying chips in any order. The
 /// engine must never claim to know something that is not so, never move a clock too fast, and must
 /// come to rest with every chip that still answers set as wanted.
 #[test]
 fn chaos() {
-    let rounds = std::env::var("CHAOS").map_or(60, |n| n.parse().unwrap());
-    for seed in 0..rounds {
+    let number = |name, or| std::env::var(name).map_or(or, |n| n.parse().unwrap());
+    let first = number("CHAOS_SEED", 0);
+    for seed in first..first + number("CHAOS", 60) {
         for kit in ALL {
+            let _seed = Seed(seed, kit.chip.name);
             let mut dice = Dice(0x1234_5678_9abc_def1 ^ (seed * 7919 + 1));
             let chips = 1 + dice.roll(6) as u16;
             let mut rig = kit.running(chips);
@@ -115,6 +128,7 @@ fn chaos() {
                 }
             }
             rig.fault = None;
+            rig.sim.clear_faults();
             rig.run_ms(60_000);
             if rig.engine.phase() == Phase::Running {
                 rig.apply();

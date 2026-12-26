@@ -24,15 +24,15 @@ const READ: u8 = 0x42;
 const INACTIVE: u8 = 0x43;
 const JOB: u8 = 0x21;
 
-/// Room for a probe behind the filler that finishes off the longest frame.
-const BUFFER: usize = MAX_FRAME + READ_FRAME;
+/// Most bytes ever sent at once: what finishes off the longest frame, and a probe behind it.
+pub const MAX_TRANSMIT: usize = MAX_FRAME + READ_FRAME;
 /// Length of a register read.
 const READ_FRAME: usize = 7;
 
 /// A frame ready to be sent.
 #[derive(Clone, Copy)]
 pub struct Frame {
-    buf: [u8; BUFFER],
+    buf: [u8; MAX_TRANSMIT],
     len: u8,
 }
 
@@ -51,7 +51,7 @@ impl core::fmt::Debug for Frame {
 impl Frame {
     /// No bytes at all.
     pub const EMPTY: Self = Self {
-        buf: [0; BUFFER],
+        buf: [0; MAX_TRANSMIT],
         len: 0,
     };
 

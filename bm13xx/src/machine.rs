@@ -9,7 +9,8 @@ pub trait Machine {
     /// What it reports.
     type Event;
 
-    /// What to do now, see [`Engine::poll_output`].
+    /// What to do now, see [`Engine::poll_output`]. Transmits at most
+    /// [`MAX_TRANSMIT`](crate::protocol::MAX_TRANSMIT) bytes at once.
     fn poll_output(&mut self, now: Instant) -> Output<'_, Self::Event>;
     /// The action given out last is complete.
     fn action_done(&mut self, now: Instant);

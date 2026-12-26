@@ -2,3 +2,41 @@
 name = "bm13xx-io"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+description = "Async driver for chains of Bitmain BM13xx mining chips, over embedded-io-async"
+license = "MIT OR Apache-2.0"
+categories = ["embedded", "hardware-support", "asynchronous", "no-std::no-alloc"]
+keywords = ["bitcoin", "asic", "mining", "uart", "embedded-io"]
+
+[features]
+default = []
+## Clock from `embassy-time`.
+embassy = ["dep:embassy-time"]
+## Clock from `tokio`. Needs `std`.
+tokio = ["dep:tokio"]
+## Port for `tokio-serial`. Needs `std`.
+tokio-serial = ["tokio", "dep:tokio-serial", "embedded-io-async/std"]
+defmt = ["dep:defmt", "bm13xx/defmt", "embedded-io-async/defmt"]
+
+[dependencies]
+bm13xx = { path = "../bm13xx", version = "0.1.0" }
+defmt = { workspace = true, optional = true }
+embassy-futures = "0.1"
+embassy-time = { version = "0.5", optional = true }
+embedded-hal = { workspace = true }
+embedded-io-async = "0.7"
+tokio = { version = "1", default-features = false, features = ["time"], optional = true }
+tokio-serial = { version = "5.4.5", default-features = false, optional = true }
+
+[dev-dependencies]
+embedded-hal = { workspace = true }
+bm13xx = { path = "../bm13xx", features = ["share", "stats", "tuning", "midstate"] }
+bm13xx-sim = { path = "../bm13xx-sim" }
+tokio = { version = "1", features = ["macros", "rt", "time", "io-std", "io-util", "signal"] }
+
+[[example]]
+name = "cli"
+required-features = ["tokio-serial"]
+
+[package.metadata.docs.rs]
+features = ["embassy", "tokio-serial"]

@@ -4,6 +4,7 @@
 //! reports the outcome with [`Engine::action_done`] or [`Engine::action_failed`], and hands over
 //! received bytes with [`Engine::receive`].
 
+mod due;
 mod event;
 mod jobs;
 mod link;
@@ -26,6 +27,7 @@ use crate::registers::{CoreControl, PllCode, address, ticket_mask};
 use crate::spec::{ChainCx, Chip, ChipSpec, Effect, Maturity, Place, Scope, Setting, SettingRule};
 use crate::sweep::SweepInput;
 use crate::units::{Hertz, Instant, MS, wire_micros};
+use due::DueReplies;
 use event::{Queue, register_of};
 use jobs::JobLane;
 use link::LinkCheck;
@@ -213,6 +215,7 @@ pub struct Engine<const N: usize> {
     baud: u32,
     rx: Receiver,
     reply_mode: ReplyMode,
+    due: DueReplies,
     events: Queue<4>,
     silent_reports: u16,
     counters: LinkCounters,
@@ -303,6 +306,7 @@ impl<const N: usize> Engine<N> {
                 last_byte: Instant::from_micros(0),
             },
             reply_mode: ReplyMode::Short,
+            due: DueReplies::NONE,
             events: Queue::EMPTY,
             silent_reports: 0,
             counters: LinkCounters::default(),
@@ -733,6 +737,11 @@ impl<const N: usize> Engine<N> {
                     Lane::Phase => Next::Idle,
                 };
                 match next {
+                    Next::Do(Op::Read { register, .. }, _)
+                        if let Some(until) = self.due.blocked(now, register) =>
+                    {
+                        wake = wake.min(until);
+                    }
                     Next::Do(op, settle_us) => return self.issue(now, lane, op, settle_us),
                     Next::Wait(until) => wake = wake.min(until),
                     Next::Again => {
@@ -832,6 +841,11 @@ impl<const N: usize> Engine<N> {
             wire_end,
             deadline: wire_end.after(REPORT_TIMEOUT),
         });
+        if let Op::Read { from, register } = op {
+            let replies = self.range(from).len();
+            let until = wire_end.after(REPLY_TIMEOUT + wire_micros(11 * replies, self.baud));
+            self.due.asked(now, register, replies as u16, until);
+        }
         decision
     }
 
@@ -917,6 +931,7 @@ impl<const N: usize> Engine<N> {
 
     /// Give a register reply to whoever asked. `false` if nobody did.
     fn on_register(&mut self, now: Instant, chip: u8, register: u8, value: u32) -> bool {
+        self.due.received(register);
         if self.count_reply(now, register, value) {
             return true;
         }
@@ -933,6 +948,13 @@ impl<const N: usize> Engine<N> {
         }
         let for_work = self.work.expects(i, register);
         let for_reads = self.reads.expects(i, register);
+        if for_reads
+            && let Some(i) = i
+            && self.contradicts(i, register, value)
+            && !self.reads.believes(value)
+        {
+            return true;
+        }
         let mut mismatch = false;
         if let Some(i) = i
             && (for_work || for_reads)
@@ -964,6 +986,7 @@ impl<const N: usize> Engine<N> {
     /// A write is about to be handed out: until it is known to have arrived, the setting could be
     /// anything. Every write passes here.
     fn forget_written(&mut self, to: Chips, register: u8, value: u32) {
+        self.due.written(register);
         self.work.written(to, register);
         self.reads.written(to, register);
         if let Some((rule, _)) = self.spec.touched(register, value) {
@@ -1005,6 +1028,16 @@ impl<const N: usize> Engine<N> {
                 self.chips[i].set_state(setting, State::Assumed);
             }
         }
+    }
+
+    /// Whether this is not what the chip was given, as far as that is known.
+    fn contradicts(&self, i: usize, register: u8, value: u32) -> bool {
+        let place = Place::Register(register);
+        let rule = self.spec.settings.iter().find(|r| r.place == place);
+        rule.is_some_and(|rule| {
+            self.chips[i].state(rule.setting) != State::Unknown
+                && (self.known_raw(i, rule.setting) ^ value) & rule.compare != 0
+        })
     }
 
     /// A chip said what a register holds. Returns whether that contradicts what was known.
@@ -1111,9 +1144,10 @@ impl<const N: usize> Engine<N> {
         })
     }
 
-    /// The hash counting number for the wanted frequencies.
+    /// The hash counting number for the wanted frequencies of the chips in use.
     fn wanted_hash_counting(&self) -> Option<u32> {
         let fastest = (0..self.count as usize)
+            .filter(|&i| !self.chips[i].is(SILENT))
             .filter_map(|i| self.wanted_raw(i, Setting::HashFrequency))
             .filter_map(|code| self.spec.pll.frequency(code, self.board.crystal))
             .max()?;
@@ -1169,7 +1203,9 @@ impl<const N: usize> Engine<N> {
         if stale == 0 {
             return None;
         }
-        let to = if uniform && stale > 1 {
+        // What belongs to the chain always goes to all: a chip with another value is an exception that
+        // there may be no room to remember.
+        let to = if uniform && (stale > 1 || rule.scope == Scope::Chain) {
             Chips::All
         } else {
             Chips::One(ChipIndex(first as u16))
@@ -1306,6 +1342,7 @@ impl<const N: usize> Engine<N> {
         self.reset_retry = Instant::from_micros(0);
         self.outstanding = None;
         self.link = None;
+        self.due = DueReplies::NONE;
         self.work = Procedure::IDLE;
         self.rx.len = 0;
         self.reply_mode = ReplyMode::Short;
