@@ -877,3 +877,19 @@ async fn ramps_end_near_a_frequency_the_pll_does_not_reach() {
     check_unreachable_frequencies(bm1372::BM1372::default(), bm1372::model::Bm1372).await;
     check_unreachable_frequencies(bm1397::BM1397::default(), bm1397::model::Bm1397).await;
 }
+
+#[tokio::test]
+async fn the_ticket_mask_changes_while_mining() {
+    let setup = Setup {
+        bauds: &[1_000_000],
+        mhz: 500,
+        split: true,
+    };
+    let (mut chain, board) =
+        bring_up(bm1370::BM1370::default(), bm1370::model::Bm1370, 2, setup).await;
+    assert!(!mine(&mut chain, &board, 10).await.is_empty());
+    chain.set_ticket_mask(1024).await.unwrap();
+    assert_eq!(board.register(1, 0x14), 0x0000_C0FF);
+    assert!(!mine(&mut chain, &board, 10).await.is_empty());
+    board.assert_clean();
+}

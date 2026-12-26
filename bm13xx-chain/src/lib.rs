@@ -83,7 +83,7 @@ use bm13xx_asic::{
     },
     register::{
         ChipIdentification, CoreRegisterControl, CoreRegisterValueV2, I2CControl,
-        OrderedClockMonitor, PLL0Parameter,
+        OrderedClockMonitor, PLL0Parameter, Register, TicketMask,
     },
     Asic, CmdDelay, SensorStep,
 };
@@ -1243,6 +1243,24 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         Ok(())
     }
 
+    /// ## Set the difficulty of the ticket mask of all asics
+    ///
+    /// The one [`Chain::init`] sets, for a chain that mines: the chips return the nonces of at
+    /// least the largest power of two not above `difficulty` (at least 1). Those found before are
+    /// still at the previous difficulty, although [`Chain::share_difficulty`] and the nonce check
+    /// use the new one as soon as it is written.
+    pub async fn set_ticket_mask(
+        &mut self,
+        difficulty: u32,
+    ) -> Result<(), U::Error, OB::Error, OR::Error> {
+        let difficulty = difficulty.max(1);
+        let mask = TicketMask::from_difficulty(difficulty).val();
+        let cmd = Command::write_reg(TicketMask::ADDR, mask, Destination::All);
+        self.uart.write_all(&cmd).await.map_err(Error::Io)?;
+        self.ticket_difficulty = 1 << difficulty.ilog2();
+        Ok(())
+    }
+
     /// ## Change the baudrate used by the chain to communicate
     pub async fn change_baudrate(
         &mut self,
@@ -2010,6 +2028,19 @@ mod tests {
         assert!(written[..written.len() - 1]
             .iter()
             .all(|&(reg, _)| reg == 0x08));
+    }
+
+    #[tokio::test]
+    async fn set_ticket_mask_follows_the_difficulty() {
+        let mut chain = chain_of(2, 64, 1);
+        for (difficulty, mask, kept) in
+            [(512, 0x0000_80FF, 512), (300, 0x0000_00FF, 256), (0, 0, 1)]
+        {
+            chain.set_ticket_mask(difficulty).await.unwrap();
+            assert_eq!(chain.uart.1[2], 0x51); // all chips
+            assert_eq!(writes(&mut chain), [(0x14, mask)]);
+            assert_eq!(chain.ticket_difficulty, kept);
+        }
     }
 
     #[tokio::test]
