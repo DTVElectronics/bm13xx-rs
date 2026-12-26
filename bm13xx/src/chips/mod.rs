@@ -1,5 +1,5 @@
 //! The chips, one module each. None refers to another; what they have in common is in
-//! [`blocks`](self::blocks) under the name of the hardware block.
+//! `blocks` under the name of the hardware block.
 
 mod blocks;
 

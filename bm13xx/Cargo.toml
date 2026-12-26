@@ -38,7 +38,9 @@ sha2 = { version = "0.10", default-features = false, features = ["compress"], op
 
 [dev-dependencies]
 bm13xx = { path = ".", features = ["midstate", "share", "stats", "tuning", "raw"] }
+bm13xx-protocol = { path = "../bm13xx-protocol" }
 bm13xx-sim = { path = "../bm13xx-sim" }
+deku = "0.21"
 
 [package.metadata.docs.rs]
 all-features = true

@@ -1,0 +1,75 @@
+name: Engine CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+env:
+  CARGO_TERM_COLOR: always
+  CRATES: -p bm13xx -p bm13xx-io -p bm13xx-sim
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The oldest supported Rust, and the current one.
+        toolchain: ["1.88.0", stable]
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal
+      - run: cargo test $CRATES --features bm13xx-io/tokio-serial,bm13xx-io/embassy
+      - run: cargo build --example cli -p bm13xx-io --features tokio-serial
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check $CRATES
+      - run: cargo clippy --all-targets --all-features $CRATES -- -D warnings
+      - name: Clippy, one feature at a time
+        run: |
+          cargo clippy -p bm13xx --no-default-features -- -D warnings
+          for chip in bm1362 bm1366 bm1368 bm1370 bm1372 bm1397; do
+            cargo clippy -p bm13xx --no-default-features --features $chip -- -D warnings
+          done
+          for feature in midstate share stats tuning raw log defmt; do
+            cargo clippy -p bm13xx --no-default-features --features bm1370,$feature -- -D warnings
+          done
+          for feature in embassy tokio tokio-serial defmt; do
+            cargo clippy -p bm13xx-io --no-default-features --features $feature -- -D warnings
+          done
+      - run: cargo doc --no-deps --all-features $CRATES
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  no_std:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [riscv32imac-unknown-none-elf, thumbv7em-none-eabihf, thumbv6m-none-eabi]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.target }}
+      - run: |
+          cargo build --target ${{ matrix.target }} -p bm13xx \
+            --features share,stats,tuning,midstate,raw,defmt
+          cargo build --target ${{ matrix.target }} -p bm13xx-io --features embassy,defmt
+
+  esp32s3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: esp-rs/xtensa-toolchain@v1.6
+        with:
+          buildtargets: esp32s3
+          ldproxy: false
+          version: 1.97.0.0
+      - run: cargo build --release
+        working-directory: examples/esp32s3
