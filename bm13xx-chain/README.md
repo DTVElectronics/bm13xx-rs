@@ -15,7 +15,12 @@ and [`embedded-io-async`](https://crates.io/crates/embedded-io-async) (serial po
 - jobs and nonces, share difficulty, register, die temperature and supply voltage readings, I2C
   devices behind a chip;
 - per-chip hash frequencies, nonce counts and hardware errors, frequency tuning (`tuning`) and
-  known-nonce tests (`pattern`).
+  known-nonce tests (`pattern`);
+- operations to run again after a failed or cancelled write, and what is known of the settings of
+  each chip (`known`);
+- frequency changes and sensor readings a step at a time, while the chips mine;
+- the chips found among a list (`any_asic!` of
+  [`bm13xx-asic`](https://crates.io/crates/bm13xx-asic)).
 
 It is generic over the chip crate: [`bm1362`](https://crates.io/crates/bm1362),
 [`bm1366`](https://crates.io/crates/bm1366), [`bm1368`](https://crates.io/crates/bm1368),
