@@ -32,18 +32,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --check $CRATES
-      - run: cargo clippy --all-targets --all-features $CRATES -- -D warnings
+      - run: cargo clippy --no-deps --all-targets --all-features $CRATES -- -D warnings
       - name: Clippy, one feature at a time
         run: |
-          cargo clippy -p bm13xx --no-default-features -- -D warnings
+          cargo clippy --no-deps -p bm13xx --no-default-features -- -D warnings
           for chip in bm1362 bm1366 bm1368 bm1370 bm1372 bm1397; do
-            cargo clippy -p bm13xx --no-default-features --features $chip -- -D warnings
+            cargo clippy --no-deps -p bm13xx --no-default-features --features $chip -- -D warnings
           done
           for feature in midstate share stats tuning raw log defmt; do
-            cargo clippy -p bm13xx --no-default-features --features bm1370,$feature -- -D warnings
+            cargo clippy --no-deps -p bm13xx --no-default-features --features bm1370,$feature -- -D warnings
           done
           for feature in embassy tokio tokio-serial defmt; do
-            cargo clippy -p bm13xx-io --no-default-features --features $feature -- -D warnings
+            cargo clippy --no-deps -p bm13xx-io --no-default-features --features $feature -- -D warnings
           done
       - run: cargo doc --no-deps --all-features $CRATES
         env:
