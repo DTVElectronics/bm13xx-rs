@@ -501,23 +501,33 @@ impl<
 
     /// ## Get the rolling duration
     ///
-    /// Total time to roll the Nonce space and Version space (if HW version rolling is enabled) for the full chain at current Hash frequency.
-    /// A new job should be sent every `rolling_duration`.
+    /// Time the chips take to hash all of a job, the versions they roll included: they then hash
+    /// it again and return the same nonces, so a new job should be sent every `rolling_duration`.
+    ///
+    /// The small cores go through their nonces over and over, each on another version of the block
+    /// header every time. Going through them once lasts what the hash counting number tells,
+    /// whatever the hash frequency, or when it is not set, as long as the fastest chip needs.
     pub fn rolling_duration(&self) -> Duration {
-        let space = self.chip_nonce_space as f32
-            * if let Some(mask) = self.version_rolling_mask {
-                (mask.count_ones() - 1) as f32
-            } else {
-                1.0
-            };
-        Duration::from_secs_f32(space / (self.asic.hash_freq().to_raw() as f32))
+        let versions = 1u64 << self.version_rolling_mask.unwrap_or(0).count_ones();
+        let sweeps = versions.div_ceil(self.asic.core_small_core_count() as u64);
+        let counting =
+            (0..self.asic_cnt).find_map(|i| match self.known_setting(i, Setting::HashCounting) {
+                Known::Assumed(number) | Known::Verified(number) if number != 0 => Some(number),
+                _ => None,
+            });
+        let (cycles, freq) = match counting {
+            Some(number) => (2 * u64::from(number), self.asic.input_clock_freq()),
+            None => (self.chip_nonce_space as u64, self.top_chip_freq()),
+        };
+        Duration::from_secs_f32(sweeps as f32 * cycles as f32 / freq.to_raw() as f32)
     }
 
     /// ## Get the theoretical Hashrate in GH/s
+    ///
+    /// Of all the chips, each at its hash frequency.
     pub fn theoretical_hashrate_ghs(&self) -> f32 {
-        (self.asic.hash_freq().to_raw() as f32 * self.asic.small_core_count() as f32
-            / 1_000_000_000.0)
-            * self.asic_cnt as f32
+        let freqs: f32 = self.chip_freqs.iter().map(|f| f.to_raw() as f32).sum();
+        freqs / 1_000_000_000.0 * self.asic.small_core_count() as f32
     }
 
     /// ## Poll for a response

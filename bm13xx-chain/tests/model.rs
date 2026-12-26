@@ -1194,6 +1194,40 @@ async fn a_chip_keeps_its_own_frequency_while_mining() {
     board.assert_clean();
 }
 
+/// What the driver tells of the work and of the hashrate of the chips is what they do.
+async fn check_work_of_the_chips<A: Asic + Clone, M: Model>(asic: A, model: M) {
+    const CHIPS: usize = 4;
+    let (mut chain, board) = bring_up(asic, model, CHIPS, MINING_AT_500).await;
+    let small_cores = chain.asic().core_small_core_count() as u64;
+    let targets = [400, 500, 450].map(HertzU64::MHz);
+    let mut ramp = ChipFreqsRamp::new(targets, HertzU64::kHz(6250), 1);
+    mine_while_moving!(chain, board, chain.chip_hash_freqs_step(&mut ramp));
+    let hashrate: u64 = (0..CHIPS)
+        .map(|index| board.chips.borrow_mut().chip_hashrate(index))
+        .sum();
+    let told = f64::from(chain.theoretical_hashrate_ghs());
+    assert!((told * 1e9 / hashrate as f64 - 1.0).abs() < 1e-4, "{told}");
+    for mask in [0x1fff_e000, 0x00ff_e000, 0x0000_6000, 0] {
+        chain.enable_version_rolling(mask).await.unwrap();
+        let chips = board.chips.borrow();
+        let sweep = chips.model().sweep_ns(chips.chip(0).unwrap()).unwrap();
+        // the small cores share the versions
+        let sweeps = (1u64 << mask.count_ones()).div_ceil(small_cores);
+        let part = chain.rolling_duration().as_secs_f64() * 1e9 / (sweeps * sweep) as f64;
+        // a bit less: not a nonce is to be found twice
+        assert!((0.97..=1.0).contains(&part), "mask {mask:#x}: {part}");
+    }
+}
+
+#[tokio::test]
+async fn the_driver_tells_the_work_of_the_chips() {
+    check_work_of_the_chips(bm1362::BM1362::default(), bm1362::model::Bm1362).await;
+    check_work_of_the_chips(bm1366::BM1366::default(), bm1366::model::Bm1366).await;
+    check_work_of_the_chips(bm1368::BM1368::default(), bm1368::model::Bm1368).await;
+    check_work_of_the_chips(bm1370::BM1370::default(), bm1370::model::Bm1370).await;
+    check_work_of_the_chips(bm1372::BM1372::default(), bm1372::model::Bm1372).await;
+}
+
 /// The die temperatures of all the chips, read at once.
 struct Temperatures {
     readings: Vec<(SensorRead, u64, Option<Option<f32>>)>,
