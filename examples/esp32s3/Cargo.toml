@@ -1,0 +1,31 @@
+# Not a member of the workspace: it needs the `esp` toolchain (https://github.com/esp-rs/espup).
+[workspace]
+
+[package]
+name = "bm13xx-esp32s3"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bm13xx = { path = "../../bm13xx", default-features = false, features = ["bm1370", "share"] }
+bm13xx-io = { path = "../../bm13xx-io", features = ["embassy"] }
+embassy-futures = "0.1"
+embassy-executor = "0.10"
+embassy-time = "0.5"
+esp-backtrace = { version = "0.20", features = ["esp32s3", "panic-handler", "println"] }
+esp-bootloader-esp-idf = { version = "0.6", features = ["esp32s3"] }
+esp-hal = { version = "=1.2.3", features = ["esp32s3", "unstable"] }
+esp-println = { version = "0.18", features = ["esp32s3"] }
+esp-rtos = { version = "0.4", features = ["embassy", "esp32s3"] }
+static_cell = "2"
+
+[profile.dev]
+opt-level = "s"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+debug = true

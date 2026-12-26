@@ -52,3 +52,28 @@ macro_rules! machine {
 
 machine!([<const N: usize>] Engine<N>, Event);
 machine!([] Detector, Detected);
+
+/// So that a driver can borrow an engine that lives elsewhere, such as in a static.
+impl<M: Machine> Machine for &mut M {
+    type Event = M::Event;
+
+    fn poll_output(&mut self, now: Instant) -> Output<'_, Self::Event> {
+        (**self).poll_output(now)
+    }
+
+    fn action_done(&mut self, now: Instant) {
+        (**self).action_done(now);
+    }
+
+    fn action_failed(&mut self, now: Instant) {
+        (**self).action_failed(now);
+    }
+
+    fn receive(&mut self, now: Instant, bytes: &[u8]) -> usize {
+        (**self).receive(now, bytes)
+    }
+
+    fn shutdown(&mut self) {
+        (**self).shutdown();
+    }
+}
