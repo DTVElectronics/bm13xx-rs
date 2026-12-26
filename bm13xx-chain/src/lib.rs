@@ -330,8 +330,18 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         self.receive().await
     }
 
-    /// Parse the next response from the rx buffer, then read what the UART has received.
+    /// Read what the UART has received, then parse the next response from the rx buffer.
     async fn receive(&mut self) -> Result<Option<ResponseType>, U::Error, OB::Error, OR::Error> {
+        if self.uart.read_ready().map_err(Error::Io)? {
+            let n = self
+                .uart
+                .read(self.rx_buf[self.rx_free_pos..].as_mut())
+                .await
+                .map_err(Error::Io)?;
+            debug!("read {} bytes @{}", n, self.rx_free_pos);
+            trace!("{:?}", &self.rx_buf[self.rx_free_pos..self.rx_free_pos + n]);
+            self.rx_free_pos += n;
+        }
         let mut resp = None;
         let expected_frame_size = if self.version_rolling_mask.is_some() {
             FRAME_SIZE_VER
@@ -384,16 +394,6 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
                 self.rx_buf.copy_within(used..self.rx_free_pos, 0);
             }
             self.rx_free_pos -= used;
-        }
-        if self.uart.read_ready().map_err(Error::Io)? {
-            let n = self
-                .uart
-                .read(self.rx_buf[self.rx_free_pos..].as_mut())
-                .await
-                .map_err(Error::Io)?;
-            debug!("read {} bytes @{}", n, self.rx_free_pos);
-            trace!("{:?}", &self.rx_buf[self.rx_free_pos..self.rx_free_pos + n]);
-            self.rx_free_pos += n;
         }
         if let Some(r) = &resp {
             self.count_nonce(r);
@@ -1802,6 +1802,15 @@ mod tests {
             reg_addr: 0,
             reg_value: 0x1397_1800,
         })
+    }
+
+    #[tokio::test]
+    async fn poll_response_returns_the_frame_it_reads() {
+        let mut chain = chain(&CHIP_ID.repeat(2));
+        for _ in 0..2 {
+            assert_eq!(chain.poll_response().await.unwrap(), Some(chip_id_resp()));
+        }
+        assert_eq!(chain.poll_response().await.unwrap(), None);
     }
 
     #[tokio::test]
