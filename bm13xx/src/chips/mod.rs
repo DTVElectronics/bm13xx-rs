@@ -16,7 +16,9 @@ mod bm1372;
 #[cfg(feature = "bm1397")]
 mod bm1397;
 
-use crate::spec::{Chip, ChipSpec};
+use crate::spec::Chip;
+#[allow(unused_imports)] // without any chip
+use crate::spec::ChipSpec;
 
 /// BM1362 (Antminer S19j Pro, S19).
 #[cfg(feature = "bm1362")]

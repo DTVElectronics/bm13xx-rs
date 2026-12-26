@@ -746,12 +746,16 @@ impl<const N: usize> Engine<N> {
                     Lane::Phase => Next::Idle,
                 };
                 match next {
-                    Next::Do(Op::Read { register, .. }, _)
-                        if let Some(until) = self.due.blocked(now, register) =>
-                    {
-                        wake = wake.min(until);
+                    Next::Do(op, settle_us) => {
+                        let blocked = match op {
+                            Op::Read { register, .. } => self.due.blocked(now, register),
+                            _ => None,
+                        };
+                        match blocked {
+                            Some(until) => wake = wake.min(until),
+                            None => return self.issue(now, lane, op, settle_us),
+                        }
                     }
-                    Next::Do(op, settle_us) => return self.issue(now, lane, op, settle_us),
                     Next::Wait(until) => wake = wake.min(until),
                     Next::Again => {
                         again = true;

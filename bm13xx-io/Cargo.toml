@@ -19,7 +19,7 @@ tokio-serial = ["tokio", "dep:tokio-serial", "embedded-io-async/std"]
 defmt = ["dep:defmt", "bm13xx/defmt", "embedded-io-async/defmt"]
 
 [dependencies]
-bm13xx = { path = "../bm13xx", version = "0.1.0" }
+bm13xx = { path = "../bm13xx", version = "0.1.0", default-features = false }
 defmt = { workspace = true, optional = true }
 embassy-futures = "0.1"
 embassy-time = { version = "0.5", optional = true }
