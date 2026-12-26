@@ -846,3 +846,34 @@ async fn enumerates_the_chips_before_a_break() {
     assert_eq!(chain.asic_addr_interval, 128);
     board.assert_clean();
 }
+
+/// Frequencies the PLL does not reach, or only through some it does not reach, 6.25 MHz apart: the
+/// chips end as close as it goes and never move by much more than a step.
+async fn check_unreachable_frequencies<A: Asic, M: Model>(asic: A, model: M) {
+    let (mut chain, board) = enumerate(asic, model, 2).await;
+    chain.init(256).await.unwrap();
+    // the first write of the dividers of a BM1397, as on a stock T17, moves its clock at once
+    chain.set_hash_freq(HertzU64::MHz(400)).await.unwrap();
+    let mhz = || board.chips.borrow().core_frequency_hz(1, 0) as f64 / 1e6;
+    for target in [449, 800, 850, 1000, 640, 200] {
+        let mut ramp = HashFreqRamp::new(HertzU64::MHz(target));
+        let mut before = mhz();
+        while let Some(step) = chain.hash_freq_step(&mut ramp).await.unwrap() {
+            board.run(u64::from(step.delay_ms) * 1_000_000);
+            assert!((mhz() - before).abs() < 9.5, "{before} to {} MHz", mhz());
+            before = mhz();
+        }
+        assert!((mhz() - target as f64).abs() < 3.2, "{target}: {}", mhz());
+    }
+    board.assert_clean();
+}
+
+#[tokio::test]
+async fn ramps_end_near_a_frequency_the_pll_does_not_reach() {
+    check_unreachable_frequencies(bm1362::BM1362::default(), bm1362::model::Bm1362).await;
+    check_unreachable_frequencies(bm1366::BM1366::default(), bm1366::model::Bm1366).await;
+    check_unreachable_frequencies(bm1368::BM1368::default(), bm1368::model::Bm1368).await;
+    check_unreachable_frequencies(bm1370::BM1370::default(), bm1370::model::Bm1370).await;
+    check_unreachable_frequencies(bm1372::BM1372::default(), bm1372::model::Bm1372).await;
+    check_unreachable_frequencies(bm1397::BM1397::default(), bm1397::model::Bm1397).await;
+}

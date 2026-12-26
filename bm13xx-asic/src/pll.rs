@@ -230,6 +230,22 @@ impl Pll {
             HertzU64::MHz(0)
         }
     }
+    /// ## Set the PLL Frequency of a given output.
+    ///
+    /// The first dividers within 1 MHz of `target_freq`, or else those that come the closest to it:
+    /// the PLL does not reach every frequency.
+    ///
+    /// ### Example
+    /// ```
+    /// use fugit::HertzU64;
+    /// use bm13xx_asic::pll::Pll;
+    ///
+    /// let clki = HertzU64::MHz(25);
+    /// let mut pll = Pll::default();
+    /// assert_eq!(pll.set_frequency(clki, 0, HertzU64::MHz(500), false).frequency(clki, 0), HertzU64::MHz(500));
+    /// // no dividers within 1 MHz
+    /// assert_eq!(pll.set_frequency(clki, 0, HertzU64::kHz(793_750), false).frequency(clki, 0), HertzU64::Hz(795_833_333));
+    /// ```
     pub fn set_frequency(
         &mut self,
         in_clk_freq: HertzU64,
@@ -241,6 +257,7 @@ impl Pll {
             let mut pll = *self;
             pll.out_div[out] = 0;
             let min_post_div = if self.plain_post_div { 1 } else { 0 };
+            let mut closest: Option<(HertzU64, Self)> = None;
             for ref_div in (1..=2).rev() {
                 pll.ref_div = ref_div;
                 for post2_div in min_post_div..=7 {
@@ -265,19 +282,26 @@ impl Pll {
                                 && (vco_freq <= PLL_VCO_FREQ_MAX)
                                 && (vco_freq > PLL_VCO_FREQ_MIN)
                             {
-                                let freq_diff = if target_freq > pll.frequency(in_clk_freq, out) {
-                                    target_freq - pll.frequency(in_clk_freq, out)
+                                let freq = pll.frequency(in_clk_freq, out);
+                                let freq_diff = if target_freq > freq {
+                                    target_freq - freq
                                 } else {
-                                    pll.frequency(in_clk_freq, out) - target_freq
+                                    freq - target_freq
                                 };
                                 if freq_diff < HertzU64::MHz(1) {
                                     *self = pll;
                                     return self;
                                 }
+                                if closest.is_none_or(|(diff, _)| freq_diff < diff) {
+                                    closest = Some((freq_diff, pll));
+                                }
                             }
                         }
                     }
                 }
+            }
+            if let Some((_, pll)) = closest {
+                *self = pll;
             }
         }
         self
@@ -446,5 +470,25 @@ impl Pll {
     pub fn set_post2_div(&mut self, post2_div: u8) -> &mut Self {
         self.post2_div = post2_div & Self::POSTDIV2_MASK as u8;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_frequency_comes_close_to_any_target() {
+        let clki = HertzU64::MHz(25);
+        for plain in [false, true] {
+            for khz in (50_000..=1_200_000).step_by(250) {
+                let target = HertzU64::kHz(khz);
+                let mut pll = Pll::default();
+                pll.set_plain_post_div(plain);
+                let freq = pll.set_frequency(clki, 0, target, false).frequency(clki, 0);
+                let diff = freq.to_Hz().abs_diff(target.to_Hz());
+                assert!(diff <= 3_125_000, "{khz} kHz: {} Hz", freq.to_Hz());
+            }
+        }
     }
 }
