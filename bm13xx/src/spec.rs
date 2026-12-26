@@ -377,7 +377,7 @@ pub enum Step {
         settle_us: u32,
     },
     /// Run these steps on each chip in turn. They address [`Target::This`] and cannot nest.
-    PerChip(&'static [Step]),
+    PerChip(#[cfg_attr(feature = "defmt", defmt(Debug2Format))] &'static [Step]),
 }
 
 /// A register and what to write to it.

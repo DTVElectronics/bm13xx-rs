@@ -97,9 +97,7 @@ impl Decoder {
                 }
             }
             let header = self.held[2];
-            let Some(&length) = self.held.get(3) else {
-                return None;
-            };
+            let &length = self.held.get(3)?;
             let total = match (header, length) {
                 (0x40 | 0x42 | 0x52 | 0x53, 5) => 7,
                 (0x41 | 0x51, 9) => 11,

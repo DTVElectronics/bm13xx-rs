@@ -104,6 +104,7 @@ pub enum ProgramStep {
         /// How often.
         times: u8,
         /// The steps.
+        #[cfg_attr(feature = "defmt", defmt(Debug2Format))]
         steps: &'static [ProgramStep],
     },
 }

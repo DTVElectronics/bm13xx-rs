@@ -38,7 +38,7 @@ fn compress(state: [u32; 8], block: [u8; 64]) -> [u32; 8] {
 /// Leading zero bits of a block hash, that is, trailing zero bytes of the digest.
 fn zero_bits(first_hash: &[u32; 8]) -> u32 {
     let mut bytes = [0; 32];
-    for (out, word) in bytes.chunks_exact_mut(4).zip(first_hash) {
+    for (out, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(first_hash) {
         out.copy_from_slice(&word.to_be_bytes());
     }
     let digest = Sha256::digest(bytes);
@@ -65,7 +65,14 @@ impl Work {
                 return None;
             }
             let words_back = |bytes: &[u8]| -> Vec<u8> {
-                bytes.chunks_exact(4).rev().flatten().copied().collect()
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .rev()
+                    .flatten()
+                    .copied()
+                    .collect()
             };
             let merkle_root = words_back(&content[14..46]);
             let prev_hash = words_back(&content[46..78]);
@@ -85,9 +92,11 @@ impl Work {
             return None;
         }
         tail[..4].copy_from_slice(&content[14..18]);
-        let midstates = content[18..].chunks_exact(32).map(|state| {
+        let midstates = content[18..].as_chunks::<32>().0.iter().map(|state| {
             let mut words: Vec<u32> = state
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|w| u32::from_be_bytes([w[0], w[1], w[2], w[3]]))
                 .collect();
             words.reverse();
@@ -400,7 +409,8 @@ impl Chip {
                     return 0;
                 };
                 let gain = if channel < 2 { 1.0 } else { 2.0 };
-                ready | ((self.supplies_mv[channel] / gain / range + 1.0) * HALF).round() as u32
+                let code = (self.supplies_mv[channel] / gain / range + 1.0) * HALF;
+                ready | code.round().clamp(0.0, 32_767.0) as u32
             }
             _ => 0,
         }

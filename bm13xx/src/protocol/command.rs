@@ -127,8 +127,18 @@ impl Frame {
         let end = 22 + 32 * states.len();
         self.job_start(wire_id, end as u8, states.len() as u8, header);
         self.buf[18..22].copy_from_slice(&header.merkle_root[28..]);
-        for (out, state) in self.buf[22..end].chunks_exact_mut(32).zip(states) {
-            for (out, word) in out.chunks_exact_mut(4).zip(state.iter().rev()) {
+        for (out, state) in self.buf[22..end]
+            .as_chunks_mut::<32>()
+            .0
+            .iter_mut()
+            .zip(states)
+        {
+            for (out, word) in out
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(state.iter().rev())
+            {
                 out.copy_from_slice(&word.to_be_bytes());
             }
         }
@@ -202,7 +212,12 @@ impl Frame {
 
 /// The eight words of a hash, last word first, the bytes of each in their order.
 fn put_words_reversed(out: &mut [u8], hash: &[u8; 32]) {
-    for (out, word) in out.chunks_exact_mut(4).zip(hash.chunks_exact(4).rev()) {
+    for (out, word) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(hash.as_chunks::<4>().0.iter().rev())
+    {
         out.copy_from_slice(word);
     }
 }

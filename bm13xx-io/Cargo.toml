@@ -38,5 +38,9 @@ tokio = { version = "1", features = ["macros", "rt", "time", "io-std", "io-util"
 name = "cli"
 required-features = ["tokio-serial"]
 
+[[test]]
+name = "serial"
+required-features = ["tokio-serial"]
+
 [package.metadata.docs.rs]
 features = ["embassy", "tokio-serial"]

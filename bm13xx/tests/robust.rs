@@ -63,8 +63,8 @@ fn writing_to_one_chip_changes_no_other() {
                 .engine
                 .set_override(chip, SettingValue::NonceReporting(false));
             rig.apply();
-            for i in 0..5 {
-                let same = registers(&rig, i) == before[i];
+            for (i, before) in before.iter().enumerate() {
+                let same = registers(&rig, i) == *before;
                 assert_eq!(same, i != chip.0 as usize, "{} chip {i}", kit.chip.name);
             }
         }
