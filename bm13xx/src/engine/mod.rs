@@ -636,6 +636,30 @@ impl<const N: usize> Engine<N> {
         clocks * self.spec.geometry.small_cores() as f32
     }
 
+    /// Nonces a chip should find each second at its present clock and ticket mask. 0 if either is
+    /// not known, or if the chip does not report nonces.
+    pub fn expected_nonce_rate(&self, chip: ChipIndex) -> f32 {
+        let quiet = matches!(
+            self.known(chip, Setting::NonceReporting),
+            Known::Assumed(SettingValue::NonceReporting(false))
+                | Known::Verified(SettingValue::NonceReporting(false))
+        );
+        let (Known::Assumed(SettingValue::TicketDifficulty(difficulty))
+        | Known::Verified(SettingValue::TicketDifficulty(difficulty))) =
+            self.known(chip, Setting::TicketMask)
+        else {
+            return 0.0;
+        };
+        let clock = self.frequency(chip).filter(|_| !quiet).unwrap_or_default();
+        let hashes = clock.0 as f32 * self.spec.geometry.small_cores() as f32;
+        hashes / (4_294_967_296.0 * difficulty as f32)
+    }
+
+    /// Which chip and core would find this nonce (as it is put in the header).
+    pub fn origin_of(&self, nonce: u32) -> crate::spec::NonceOrigin {
+        self.chip.decode_nonce(nonce.swap_bytes(), &self.chain_cx())
+    }
+
     /// How long the chips can work on one job, in microseconds, at their present settings.
     pub fn job_duration_us(&self) -> Option<u64> {
         let versions = match self.spec.rolling {

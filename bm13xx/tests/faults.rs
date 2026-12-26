@@ -268,7 +268,10 @@ fn verification_finds_what_the_host_cannot_see() {
         assert_eq!(believed, Known::Assumed(mhz(81.25)));
         let wrong = rig.verify();
         assert!(wrong >= 2, "{}: {wrong}", kit.chip.name);
-        assert_eq!(rig.count(|e| matches!(e, Event::Mismatch { .. })), wrong as usize);
+        assert_eq!(
+            rig.count(|e| matches!(e, Event::Mismatch { .. })),
+            wrong as usize
+        );
         assert!(rig.events.iter().all(|(_, e)| match e {
             Event::Mismatch { chip, .. } => *chip == ChipIndex(3),
             _ => true,

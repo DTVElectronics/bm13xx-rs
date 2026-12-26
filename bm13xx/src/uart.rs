@@ -56,12 +56,15 @@ impl BaudWrites {
     }
 }
 
+/// The fastest rate any known board uses.
+const FASTEST: u32 = 6_250_000;
+
 /// How far the real baud rate may be from the wanted one. The stock 1 Mbaud setting is off by 42.
 const TOLERANCE_PERMILLE: u64 = 45;
 
 /// The divider field for `baud` when field 0 gives `base` baud, if one comes close enough.
 fn divider(base: u32, baud: u32, max: u32) -> Option<u32> {
-    if baud == 0 || base == 0 {
+    if baud == 0 || base == 0 || baud > FASTEST {
         return None;
     }
     let ratio = (base as u64 + baud as u64 / 2) / baud as u64;

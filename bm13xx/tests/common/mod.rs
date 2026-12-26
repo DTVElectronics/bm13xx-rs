@@ -375,7 +375,10 @@ impl Rig {
                 let real = self.sim.clock(i);
                 // The BM1397 comes out of reset with another divider behind the PLL.
                 let divided = self.engine.phase() == Phase::BringingUp && real * 8.0 == f.0 as f64;
-                assert!((real - f.0 as f64).abs() <= 1.0 || divided, "{what}: {real}");
+                assert!(
+                    (real - f.0 as f64).abs() <= 1.0 || divided,
+                    "{what}: {real}"
+                );
             }
             SettingValue::NonceReporting(on) => {
                 assert_eq!(register(0x18) & 0x8000_0000 != 0, on, "{what}");

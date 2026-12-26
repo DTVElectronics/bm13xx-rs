@@ -286,6 +286,11 @@ impl Chain {
         self.chips[chip].registers[register as usize]
     }
 
+    /// What process monitor `which` of a core reads while it runs.
+    pub fn process_monitor(&self, chip: usize, core: u16, which: u8) -> u16 {
+        self.chips[chip].monitor(core, 4 | which)
+    }
+
     /// A core register.
     pub fn core_register(&self, chip: usize, core: u16, register: u8) -> u16 {
         self.chips[chip].read_core(core, register, 0)

@@ -460,6 +460,13 @@ impl Chip {
             .collect()
     }
 
+    /// Any value, as long as it tells chips, monitors and cores apart.
+    pub fn monitor(&self, core: u16, argument: u8) -> u16 {
+        let address = self.address.unwrap_or(0);
+        let id = [address, argument, core as u8, (core >> 8) as u8];
+        500 + core + crc5(&id, 32) as u16
+    }
+
     pub fn read_core(&self, core: u16, register: u8, argument: u8) -> u16 {
         let plain = |register: u8| {
             let exception = self.core_exceptions.get(&(core, register));
@@ -471,16 +478,7 @@ impl Chip {
                 let hits = self.hashes / 2f64.powi(32) / self.traits().cores as f64;
                 hits as u64 as u16
             }
-            16 if plain(15) == argument as u16 && argument & 4 != 0 => {
-                // Any value, as long as it tells chips, monitors and cores apart.
-                let id = [
-                    self.address.unwrap_or(0),
-                    argument,
-                    core as u8,
-                    (core >> 8) as u8,
-                ];
-                500 + core + crc5(&id, 32) as u16
-            }
+            16 if plain(15) == argument as u16 && argument & 4 != 0 => self.monitor(core, argument),
             _ => plain(register),
         }
     }
