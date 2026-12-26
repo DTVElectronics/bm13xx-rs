@@ -1,0 +1,16 @@
+# BM1362: S19j Pro, 126 chips in 42 voltage domains. The core restart was captured for address 02.
+* a8=00000000 1
+* 18=b000c100 200
+* 3c=80008540 10
+* 3c=80008008 10
+* 14=000000ff 10
+* 54=00000003 0
+* 58=00011111 10
+* 28=11300000 200
+00 a8=00000002 10
+00 18=b000c100 10
+00 3c=80008540 10
+00 3c=80008008 10
+00 3c=800082aa 10
++ * 10=00008888 0 # depends on clock and chain; captured values are tested in src/sweep.rs
+* a4=9000ffff 1

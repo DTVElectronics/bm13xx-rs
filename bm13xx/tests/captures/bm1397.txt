@@ -1,0 +1,9 @@
+# BM1397: S17, 48 chips.
+* 80=00000000 0
+* 84=00000000 100
+* 20=00000000 100
+* 20=000000ff 10
+* 3c=800080b4 5
++ * 14=000000ff 0 # for difficulty 256; captured for another one
+* 18=00002001 200
+* 70=0f0f0f00 10 # after the PLL is set, see src/chips/bm1397.rs; the captures repeat it before every step
