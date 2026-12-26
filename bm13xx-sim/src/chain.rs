@@ -506,7 +506,9 @@ impl Chain {
         for s in 0..self.solutions.len() {
             let header = self.solutions[s];
             let searched = u32::from_be_bytes([header[76], header[77], header[78], header[79]]);
-            if self.owner(searched) != Some(i) || !self.chips[i].reports_nonces() {
+            let chip = &self.chips[i];
+            if self.owner(searched) != Some(i) || !chip.reaches(searched) || !chip.reports_nonces()
+            {
                 continue;
             }
             if let Some(found) = self.chips[i].solve(&header) {

@@ -138,7 +138,7 @@ const SENSOR_V1: Program = Program {
         sensor_result(address::TEMPERATURE_RESULT_V1),
         write(address::TEMPERATURE_CONTROL_V1, 0x8000_0000, 0),
     ],
-    convert: sensor_temperature,
+    convert: sensor_v1_temperature,
 };
 
 /// Temperature sensor with its registers at 0xB2 and 0xB3.
@@ -151,16 +151,26 @@ const SENSOR_V2: Program = Program {
         write(address::TEMPERATURE_CONTROL_V2, 0x7002_0000, 10 * MS),
         sensor_result(address::TEMPERATURE_RESULT_V2),
     ],
-    convert: sensor_temperature,
+    convert: sensor_v2_temperature,
 };
 
+/// Degrees = output * 0.171342 - 299.5144
+fn sensor_v1_temperature(samples: &Samples) -> Option<Reading> {
+    let millidegrees = sensor_output(samples)? * 171_342 / 1000 - 299_514;
+    Some(Reading::DieTemperature(millidegrees as i32))
+}
+
 /// Degrees = output * 683.254 / 4096 - 289.18
-fn sensor_temperature(samples: &Samples) -> Option<Reading> {
+fn sensor_v2_temperature(samples: &Samples) -> Option<Reading> {
+    let millidegrees = sensor_output(samples)? * 683_254 / 4096 - 289_180;
+    Some(Reading::DieTemperature(millidegrees as i32))
+}
+
+/// What the sensor measured, unless it reports an error.
+fn sensor_output(samples: &Samples) -> Option<i64> {
     const ERROR: u32 = 1 << 30;
     let result = samples.mean(0)?;
-    let output = (result & 0xffff) as i64;
-    (result & ERROR == 0)
-        .then(|| Reading::DieTemperature((output * 683_254 / 4096 - 289_180) as i32))
+    (result & ERROR == 0).then_some((result & 0xffff) as i64)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -313,11 +323,11 @@ mod tests {
             Some(Reading::DieTemperature(t)) => t,
             other => panic!("{other:?}"),
         };
-        let sensor = |dout| milli(sensor_temperature(&samples([dout, 0], [1, 0])));
+        let sensor = |dout| milli(sensor_v2_temperature(&samples([dout, 0], [1, 0])));
         assert!((sensor(1884) - 25_090).abs() < 10);
         assert!((sensor(2333) - 99_990).abs() < 10);
         assert_eq!(
-            sensor_temperature(&samples([1 << 30 | 1884, 0], [1, 0])),
+            sensor_v2_temperature(&samples([1 << 30 | 1884, 0], [1, 0])),
             None
         );
         // a = 8000, b = 8100: code = 8000 + 16384 - 8050 = 16334

@@ -378,7 +378,10 @@ impl Chip {
     fn sensor_result(&self, at: u64) -> u32 {
         match self.sensor_started {
             Some(started) if at >= started + 5_000 => {
-                let output = (self.temperature + 289.18) * 4096.0 / 683.254;
+                let output = match self.traits().thermometer {
+                    Thermometer::Sensor(0xb0, _) => (self.temperature + 299.5144) / 0.171_342,
+                    _ => (self.temperature + 289.18) * 4096.0 / 683.254,
+                };
                 (1 << 31) | output.round() as u32
             }
             _ => 0,
@@ -570,6 +573,17 @@ impl Chip {
             nonce,
             job,
             version: (version_bits >> 13) as u16,
+        }
+    }
+
+    /// Whether this chip gets as far as this nonce before the hash counting number sends it on to
+    /// the next version.
+    pub fn reaches(&self, searched: u32) -> bool {
+        match self.traits().search {
+            Search::AddressAt17 | Search::Offset => {
+                (searched.wrapping_sub(self.start()) & 0x01ff_ffff) < self.swept()
+            }
+            Search::AddressAt14 | Search::Anywhere => true,
         }
     }
 

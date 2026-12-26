@@ -70,8 +70,17 @@ fn chips_find_the_first_bitcoin_blocks() {
             }
             assert_eq!(test.failing().count(), 0, "{} x {count}", kit.chip.name);
             assert_eq!(shares, jobs, "{} x {count}", kit.chip.name);
-            assert_eq!(jobs + test.unassigned() as u32, 3);
-            assert!(jobs > 0, "{} x {count}", kit.chip.name);
+            assert_eq!(jobs + test.skipped() as u32, 3);
+            // Chips stop 80 % into their part of the nonces. For a single chip two of the three are
+            // beyond that; where a part ends with the last address, all are, and one is with five.
+            let by_address = matches!(kit.chip.name, "BM1362" | "BM1366");
+            let skipped = match count {
+                _ if kit.chip.name == "BM1397" => 0,
+                1 => 2 + by_address as u16,
+                5 => by_address as u16,
+                _ => test.skipped(),
+            };
+            assert_eq!(test.skipped(), skipped, "{} x {count}", kit.chip.name);
         }
     }
 }

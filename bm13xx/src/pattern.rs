@@ -99,7 +99,7 @@ pub struct PatternTest<'p, const N: usize> {
     found: [u16; N],
     /// The last nonce counted, so that none counts twice.
     counted: Option<u32>,
-    unassigned: u16,
+    skipped: u16,
 }
 
 impl<'p, const N: usize> PatternTest<'p, N> {
@@ -111,24 +111,23 @@ impl<'p, const N: usize> PatternTest<'p, N> {
             expected: [0; N],
             found: [0; N],
             counted: None,
-            unassigned: 0,
+            skipped: 0,
         }
     }
 
-    /// The next job, `None` at the end of the pattern. Nonces that belong to no chip or core of
-    /// this chain are left out.
+    /// The next job, `None` at the end of the pattern. Nonces that no chip of this chain tries are
+    /// left out, see [`Engine::searched_by`].
     pub fn next_job<const M: usize>(&mut self, engine: &Engine<M>) -> Option<Job> {
         loop {
             let known = self.pattern.get(self.sent)?;
             self.sent += 1;
             self.counted = None;
-            let origin = engine.origin_of(known.nonce);
-            match origin.chip {
-                Some(chip) if origin.core.is_some() && (chip as usize) < N => {
-                    self.expected[chip as usize] += 1;
+            match engine.searched_by(known.nonce) {
+                Some(chip) if (chip.0 as usize) < N => {
+                    self.expected[chip.0 as usize] += 1;
                     return Some(Job::from(known.header));
                 }
-                _ => self.unassigned += 1,
+                _ => self.skipped += 1,
             }
         }
     }
@@ -158,9 +157,9 @@ impl<'p, const N: usize> PatternTest<'p, N> {
         &self.found
     }
 
-    /// Nonces of the pattern that belong to no chip.
-    pub fn unassigned(&self) -> u16 {
-        self.unassigned
+    /// Nonces of the pattern that no chip tries.
+    pub fn skipped(&self) -> u16 {
+        self.skipped
     }
 
     /// Chips that missed a nonce.

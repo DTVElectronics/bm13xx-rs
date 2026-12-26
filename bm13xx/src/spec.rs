@@ -137,6 +137,9 @@ pub struct NonceOrigin {
     pub chip: Option<u16>,
     /// Core.
     pub core: Option<u16>,
+    /// How many nonces the core tries before this one, if the chip goes through them once for each
+    /// version.
+    pub offset: Option<u32>,
 }
 
 /// The chain as [`Chip::decode_nonce`] sees it.
@@ -152,19 +155,27 @@ pub struct ChainCx {
 impl NonceLayout {
     /// Work out who found `nonce` (as the chip sees it).
     pub fn decode(&self, nonce: u32, cores: u16, cx: &ChainCx) -> NonceOrigin {
-        let by_address = |address: u32| (address / cx.stride.max(1) as u32) as u16;
-        let (core, chip) = match self {
-            Self::AddressLow => ((nonce >> 23) & 0xff, by_address((nonce >> 14) & 0xff)),
-            Self::AddressHigh => (nonce >> 25, by_address((nonce >> 17) & 0xff)),
+        let stride = cx.stride.max(1) as u32;
+        let (core, chip, start) = match self {
+            Self::AddressLow => {
+                let address = (nonce >> 14) & 0xff;
+                ((nonce >> 23) & 0xff, address / stride, None)
+            }
+            Self::AddressHigh => {
+                let chip = ((nonce >> 17) & 0xff) / stride;
+                (nonce >> 25, chip, Some((chip * stride) << 17))
+            }
             Self::EqualShare => {
-                let share = ((nonce >> 9) & 0xffff) * cx.chips as u32;
-                (nonce >> 25, (share >> 16) as u16)
+                let chip = (((nonce >> 9) & 0xffff) * cx.chips as u32) >> 16;
+                let start = (chip << 16).div_ceil(cx.chips.max(1) as u32);
+                (nonce >> 25, chip, Some(start << 9))
             }
             Self::Undetermined => return NonceOrigin::default(),
         };
         NonceOrigin {
-            chip: Some(chip).filter(|&chip| chip < cx.chips),
+            chip: Some(chip as u16).filter(|&chip| chip < cx.chips),
             core: Some(core as u16).filter(|&core| core < cores),
+            offset: start.map(|start| (nonce & 0x01ff_ffff) - start),
         }
     }
 }

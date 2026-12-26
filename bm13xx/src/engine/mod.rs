@@ -675,6 +675,23 @@ impl<const N: usize> Engine<N> {
         self.chip.decode_nonce(nonce.swap_bytes(), &self.chain_cx())
     }
 
+    /// Which chip tries this nonce (as it is put in the header), at the present settings. `None` if
+    /// it cannot be told, and for the nonces that are left out: the hash counting number makes the
+    /// chips stop a little before their part of the nonces ends, and a chip that is slower than the
+    /// fastest does not get as far.
+    pub fn searched_by(&self, nonce: u32) -> Option<ChipIndex> {
+        let origin = self.origin_of(nonce);
+        let chip = ChipIndex(origin.chip?);
+        origin.core?;
+        if let Some(offset) = origin.offset {
+            let clocks = 2 * self.chain.hash_counting as u64 * self.frequency(chip)?.0 as u64;
+            if offset as u64 >= clocks / self.board.crystal.0.max(1) as u64 {
+                return None;
+            }
+        }
+        Some(chip)
+    }
+
     /// How long the chips can work on one job, in microseconds, at their present settings.
     pub fn job_duration_us(&self) -> Option<u64> {
         let versions = match self.spec.rolling {
