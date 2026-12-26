@@ -3,6 +3,7 @@
 #![no_std]
 pub(crate) mod fmt;
 
+mod any;
 pub mod core_register;
 mod error;
 pub mod hash_counting;
@@ -13,6 +14,13 @@ pub mod sha;
 pub use self::error::{Error, Result};
 
 use bm13xx_protocol::command::Destination;
+
+/// What [`any_asic!`] needs of other crates.
+#[doc(hidden)]
+pub mod __private {
+    pub use bm13xx_protocol::command::Destination;
+    pub use fugit::HertzU64;
+}
 
 use fugit::HertzU64;
 
@@ -62,6 +70,11 @@ pub trait Asic {
     /// Whether a chip identification read with this chip ID is one of these chips.
     fn chip_id_matches(&self, chip_id: u16) -> bool {
         chip_id == self.chip_id()
+    }
+    /// Whether the first chip identified in a chain, with this chip ID, is one of these chips. A
+    /// chip model that stands for several ([`any_asic!`]) becomes that of the chip identified.
+    fn identify(&mut self, chip_id: u16) -> bool {
+        self.chip_id_matches(chip_id)
     }
     /// Largest interval between two chip addresses.
     fn max_addr_interval(&self) -> usize {

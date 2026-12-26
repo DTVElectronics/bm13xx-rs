@@ -114,6 +114,9 @@ const RESET_BAUDRATE: u32 = 115_200;
 const ENUM_QUIET_MS: u32 = 100;
 /// Step of the chips of a chain that each move by a command of their own.
 const CHIP_FREQ_STEP: HertzU64 = HertzU64::kHz(6250);
+/// Longest time given to the replies that follow an unexpected one, or were for an earlier
+/// enumeration.
+const ENUM_ERROR_MS: u32 = 1000;
 /// Time to wait for the answer to a register read.
 const READ_TIMEOUT_MS: u32 = 100;
 /// Time to wait for the first core's answer to a core register read, then for each next one.
@@ -1476,6 +1479,10 @@ impl<
     /// Sets the `asic_addr_interval` to the largest power of two that fits all the asics enumerated
     /// in the 8-bit chip address space, as the stock firmware does (2 for 65 to 128 asics).
     ///
+    /// The chips are those of `asic`, or any of a list with a chip model made by
+    /// [`any_asic!`](bm13xx_asic::any_asic). After an error the replies of all the chips have been
+    /// received, for the chain to be enumerated again with another chip model.
+    ///
     /// ### Errors
     ///
     /// - I/O error
@@ -1527,34 +1534,65 @@ impl<
         chain.reset.set_high().map_err(Error::Reset)?;
         chain.delay.delay_ms(10).await;
         chain.busy.set_low().map_err(Error::Busy)?;
+        // the replies still coming from an enumeration that was given up
+        for _ in 0..ENUM_ERROR_MS / 10 {
+            if !chain.uart.read_ready().map_err(Error::Io)? {
+                break;
+            }
+            chain
+                .uart
+                .read(&mut chain.rx_buf)
+                .await
+                .map_err(Error::Io)?;
+            chain.delay.delay_ms(10).await;
+        }
         let cmd = Command::read_reg(ChipIdentification::ADDR, Destination::All);
         chain.write(&cmd).await?;
 
         let mut asic_cnt = 0;
+        let mut error = None;
+        // Time left to the replies that follow an unexpected one: the next enumeration would count
+        // them again.
+        let mut error_ms = ENUM_ERROR_MS;
         // `poll_response` can return None while replies are still coming, so only stop once
         // no reply has come for `ENUM_QUIET_MS`.
         let mut quiet_ms = 0;
-        while quiet_ms < ENUM_QUIET_MS {
+        while quiet_ms < ENUM_QUIET_MS && error_ms > 0 {
             chain.delay.delay_ms(10).await;
             quiet_ms += 10;
-            if let Some(resp) = chain.poll_response().await? {
+            if error.is_some() {
+                error_ms -= 10;
+            }
+            while let Some(resp) = chain.poll_response().await? {
                 quiet_ms = 0;
+                if error.is_some() {
+                    continue;
+                }
                 if let ResponseType::Reg(reg_resp) = resp {
                     if reg_resp.chip_addr != 0 || reg_resp.reg_addr != ChipIdentification::ADDR {
                         warn!("reg_resp: {:#?}, {}", reg_resp, ChipIdentification::ADDR);
-                        return Err(Error::BadRegisterResponse { reg_resp });
+                        error = Some(Error::BadRegisterResponse { reg_resp });
+                        continue;
                     }
                     let chip_ident = ChipIdentification(reg_resp.reg_value);
-                    if chain.asic.chip_id_matches(chip_ident.chip_id()) {
+                    let expected = if asic_cnt == 0 {
+                        chain.asic.identify(chip_ident.chip_id())
+                    } else {
+                        chain.asic.chip_id_matches(chip_ident.chip_id())
+                    };
+                    if expected {
                         asic_cnt += 1;
                     } else {
                         // Heterogeneous chain is forbidden
-                        return Err(Error::UnexpectedAsic { chip_ident });
+                        error = Some(Error::UnexpectedAsic { chip_ident });
                     }
                 } else {
-                    return Err(Error::UnexpectedResponse { resp });
+                    error = Some(Error::UnexpectedResponse { resp });
                 };
             }
+        }
+        if let Some(error) = error {
+            return Err(error);
         }
         if asic_cnt == 0 {
             return Err(Error::EmptyChain);
@@ -2458,9 +2496,42 @@ mod tests {
         frame
     }
 
-    async fn enumerate(asic_cnt: usize) -> MockChain {
-        let rx = bm1366_chip_id().repeat(asic_cnt);
-        let uart = MockUart(rx.into_iter().collect(), Vec::new());
+    /// The serial interface of BM1366 chips, which reply to the first command.
+    struct ReplyUart(MockUart, usize);
+
+    impl embedded_io_async::ErrorType for ReplyUart {
+        type Error = Infallible;
+    }
+
+    impl Read for ReplyUart {
+        async fn read(&mut self, buf: &mut [u8]) -> core::result::Result<usize, Infallible> {
+            self.0.read(buf).await
+        }
+    }
+
+    impl ReadReady for ReplyUart {
+        fn read_ready(&mut self) -> core::result::Result<bool, Infallible> {
+            self.0.read_ready()
+        }
+    }
+
+    impl Write for ReplyUart {
+        async fn write(&mut self, buf: &[u8]) -> core::result::Result<usize, Infallible> {
+            let replies = core::mem::take(&mut self.1);
+            self.0 .0.extend(bm1366_chip_id().repeat(replies));
+            self.0.write(buf).await
+        }
+        async fn flush(&mut self) -> core::result::Result<(), Infallible> {
+            Ok(())
+        }
+    }
+
+    impl Baud for ReplyUart {
+        fn set_baudrate(&mut self, _baudrate: u32) {}
+    }
+
+    async fn enumerate(asic_cnt: usize) -> Chain<BM1366, ReplyUart, MockPin, MockPin, MockDelay> {
+        let uart = ReplyUart(MockUart(VecDeque::new(), Vec::new()), asic_cnt);
         Chain::enumerate(BM1366::default(), uart, MockPin, MockPin, MockDelay)
             .await
             .unwrap()

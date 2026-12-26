@@ -1295,5 +1295,77 @@ async fn bm1397_does_not_roll_the_version() {
     assert_eq!(id, Some(board.register(1, 0x00)));
 }
 
+bm13xx_asic::any_asic! {
+    /// The chips of the boards of the tests below.
+    enum AnyAsic {
+        Bm1366(bm1366::BM1366),
+        Bm1370(bm1370::BM1370) = bm1370::BM1370::new_with_board(bm1370::BoardConfig::S21_PRO),
+        Bm1397(bm1397::BM1397),
+        Bm1362(bm1362::BM1362),
+    }
+}
+
+/// Finds which chips a board has, brings them up and mines.
+async fn check_any_asic<M: Model>(model: M, count: usize, chip_id: u16) {
+    let (mut chain, board) = enumerate(AnyAsic::default(), model, count).await;
+    assert_eq!(chain.asic().chip_id(), chip_id);
+    chain.init(256).await.unwrap();
+    chain.change_baudrate(1_000_000).await.unwrap();
+    chain.reset_all_cores().await.unwrap();
+    chain.set_hash_freq(HertzU64::MHz(400)).await.unwrap();
+    chain.split_nonce_between_chips().await.unwrap();
+    if chip_id != 0x1397 {
+        chain.enable_version_rolling(0x1fff_e000).await.unwrap();
+        assert!(mine(&mut chain, &board, 50).await.len() > 10);
+        assert_attribution(&chain, &board);
+    }
+    assert_eq!(mhz(&board), vec![400.0; count]);
+    board.assert_clean();
+}
+
+#[tokio::test]
+async fn one_program_runs_several_chips() {
+    check_any_asic(bm1366::model::Bm1366, 2, 0x1366).await;
+    check_any_asic(bm1370::model::Bm1370, 8, 0x1370).await;
+    check_any_asic(bm1397::model::Bm1397, 4, 0x1397).await;
+    check_any_asic(bm1362::model::Bm1362, 3, 0x1362).await;
+    let Some(AnyAsic::Bm1370(bm1370)) = AnyAsic::from_chip_id(0x1370) else {
+        panic!("another chip");
+    };
+    assert_eq!(bm1370.board, bm1370::BoardConfig::S21_PRO);
+}
+
+/// An enumeration with the wrong chip model leaves no reply for the next one to count.
+#[tokio::test]
+async fn an_unexpected_chip_leaves_no_reply() {
+    let board = Board::new(bm1368::model::Bm1368, 64);
+    let uart = || Uart {
+        board: board.clone(),
+        baudrate: 115_200,
+    };
+    let pins = || {
+        (
+            Busy(board.clone()),
+            Reset(board.clone()),
+            Delay(board.clone()),
+        )
+    };
+    let (busy, reset, delay) = pins();
+    match Chain::enumerate(AnyAsic::default(), uart(), busy, reset, delay).await {
+        Err(bm13xx_chain::Error::UnexpectedAsic { chip_ident }) => {
+            assert_eq!(chip_ident.chip_id(), 0x1368);
+        }
+        _ => panic!("another result"),
+    }
+    assert_eq!(board.chips.borrow().readable(), 0);
+    // nor does one that is given up while the chips reply
+    let id = [0x55, 0xAA, 0x52, 0x05, 0x00, 0x00, 0x0A];
+    board.chips.borrow_mut().receive(&id);
+    board.run(10_000_000);
+    assert_ne!(board.chips.borrow().readable(), 0);
+    let chain = connect(bm1368::BM1368::default(), &board).await;
+    assert_eq!(chain.asic_cnt, 64);
+}
+
 #[path = "model/faults.rs"]
 mod faults;
