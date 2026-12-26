@@ -16,7 +16,7 @@ impl Dice {
     }
 }
 
-/// Every baud rate a chip accepts is the one its registers then stand for, up to 6.25 Mbaud where
+/// Every baud rate a chip accepts is the one its registers then stand for, up to 12.5 Mbaud where
 /// the chip can do it.
 #[test]
 fn baud_rates() {
@@ -24,7 +24,7 @@ fn baud_rates() {
         let mut fastest = 0;
         for baud in [
             115_200, 230_400, 460_800, 1_000_000, 1_500_000, 1_562_500, 3_000_000, 3_125_000,
-            5_000_000, 6_250_000,
+            5_000_000, 6_250_000, 12_500_000,
         ] {
             let mut config = kit.config(3);
             config.board.baud = baud;
@@ -44,7 +44,7 @@ fn baud_rates() {
         }
         let expected = match kit.chip.name {
             "BM1372" => 3_125_000,
-            _ => 6_250_000,
+            _ => 12_500_000,
         };
         assert_eq!(fastest, expected, "{}", kit.chip.name);
     }
@@ -184,7 +184,7 @@ fn one_disturbance(rig: &mut Rig, dice: &mut Dice) {
             rig.engine.receive(rig.at(), &noise);
         }
         13 => {
-            let _ = rig.engine.restart_cores(chip);
+            let _ = rig.engine.restart_cores(Chips::One(chip));
         }
         14 => {
             let _ = rig.engine.pause();

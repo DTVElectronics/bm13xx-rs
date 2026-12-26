@@ -8,6 +8,7 @@
 mod fmt;
 
 pub mod board;
+pub mod boards;
 pub mod chips;
 mod detector;
 mod engine;

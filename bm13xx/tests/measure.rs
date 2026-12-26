@@ -383,3 +383,23 @@ fn verifying_during_a_ramp_reports_no_mismatch() {
         rig.assert_as_wanted();
     }
 }
+
+/// Writing behind the engine's back makes the setting unknown, not wrong.
+#[test]
+fn raw_writes() {
+    let mut rig = BM1370.running(2);
+    let chip = ChipIndex(1);
+    rig.engine
+        .write_core_register(Chips::One(chip), Some(7), 0, 0x99)
+        .unwrap();
+    answers(&mut rig).unwrap();
+    assert_eq!(rig.sim.core_register(1, 7, 0), 0x99);
+    assert_eq!(rig.sim.core_register(1, 8, 0), 0x10);
+    assert_eq!(rig.engine.known(chip, Setting::ClockDelay), Known::Unknown);
+    rig.engine
+        .write_register(Chips::One(chip), 0x18, 0x1234)
+        .unwrap();
+    answers(&mut rig).unwrap();
+    rig.apply();
+    assert_eq!(rig.sim.register(1, 0x18), 0xf000_c100);
+}

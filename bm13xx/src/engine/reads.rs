@@ -389,6 +389,24 @@ impl<const N: usize> Engine<N> {
         })
     }
 
+    /// Write a register of one core, or of all cores, behind the engine's back.
+    #[cfg(feature = "raw")]
+    pub fn write_core_register(
+        &mut self,
+        to: Chips,
+        core: Option<u16>,
+        register: u8,
+        value: u8,
+    ) -> Result<(), Error> {
+        if core.is_some_and(|core| core >= self.spec.geometry.cores) || register >= 32 {
+            return Err(Error::OutOfRange);
+        }
+        let control = CoreControl::write_all(register, value)
+            .with_all_cores(core.is_none())
+            .with_core(core.unwrap_or(0));
+        self.write_register(to, address::CORE_CONTROL, control.into_bits())
+    }
+
     // ----------------------------------------------------------------------------------------
     // Running a task
     // ----------------------------------------------------------------------------------------

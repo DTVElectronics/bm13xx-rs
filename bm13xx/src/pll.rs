@@ -118,8 +118,15 @@ impl PllRules {
                 for post1 in post2..=7 {
                     let post = self.post.divider(post1) * self.post.divider(post2);
                     let divider = post * reference as u32;
-                    let feedback = (target.0 as u64 * divider as u64 + crystal.0 as u64 / 2)
+                    let hz = |feedback: u64| crystal.0 as u64 * feedback / divider as u64;
+                    let mut feedback = (target.0 as u64 * divider as u64 + crystal.0 as u64 / 2)
                         / crystal.0 as u64;
+                    // The closest may lie just outside when the target is at the limit.
+                    if hz(feedback) > range.1.0 as u64 {
+                        feedback -= 1;
+                    } else if hz(feedback) < range.0.0 as u64 {
+                        feedback += 1;
+                    }
                     if feedback < self.feedback.0 as u64 || feedback > self.feedback.1 as u64 {
                         continue;
                     }

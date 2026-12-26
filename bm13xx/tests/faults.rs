@@ -212,8 +212,8 @@ fn restarting_cores_survives_a_failure_of_every_write() {
             rig.sim.clear_history();
             let before = rig.transmits;
             rig.fault = fault;
-            rig.engine.restart_cores(chip).unwrap();
-            rig.until(|e| (*e == Event::CoresRestarted(chip)).then_some(()));
+            rig.engine.restart_cores(Chips::One(chip)).unwrap();
+            rig.until(|e| (*e == Event::CoresRestarted(Chips::One(chip))).then_some(()));
             assert!(rig.fault.is_none());
             rig.assert_as_wanted();
             rig.assert_gentle();
@@ -357,5 +357,25 @@ fn half_a_chain_goes_on_and_the_other_half_can_return() {
         rig.apply();
         rig.assert_as_wanted();
         rig.assert_gentle();
+    }
+}
+
+/// All chips at once: slow down together, restart one after the other, speed up together.
+#[test]
+fn restarting_the_cores_of_all_chips() {
+    for kit in ALL {
+        let mut rig = kit.running(5);
+        rig.engine
+            .set_default(SettingValue::ClockDelay(0x2a))
+            .unwrap();
+        let restart = rig.engine.restart_cores(Chips::All);
+        if kit.chip.core_restart.is_empty() {
+            assert_eq!(restart, Err(Error::Unsupported));
+            continue;
+        }
+        rig.until(|e| (*e == Event::CoresRestarted(Chips::All)).then_some(()));
+        rig.assert_as_wanted();
+        rig.assert_gentle();
+        assert_eq!(rig.apply(), Pending::default());
     }
 }

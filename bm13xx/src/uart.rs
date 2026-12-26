@@ -56,8 +56,8 @@ impl BaudWrites {
     }
 }
 
-/// The fastest rate any known board uses.
-const FASTEST: u32 = 6_250_000;
+/// The fastest rate any source mentions. The fastest one captured is 6.25 Mbaud.
+const FASTEST: u32 = 12_500_000;
 
 /// How far the real baud rate may be from the wanted one. The stock 1 Mbaud setting is off by 42.
 const TOLERANCE_PERMILLE: u64 = 45;

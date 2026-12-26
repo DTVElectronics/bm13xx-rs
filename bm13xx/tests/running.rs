@@ -458,7 +458,7 @@ fn refusals() {
     e.verify().unwrap();
     assert_eq!(e.verify(), Err(Error::Busy));
     e.apply().unwrap();
-    assert_eq!(e.restart_cores(ChipIndex(0)), Err(Error::Busy));
+    assert_eq!(e.restart_cores(Chips::One(ChipIndex(0))), Err(Error::Busy));
 
     let config = |change: fn(&mut Config)| {
         let mut config = BM1370.config(4);
@@ -474,7 +474,7 @@ fn refusals() {
     assert_eq!(config(|c| c.board.chips = 0), Some(ConfigError::ChipCount));
     assert_eq!(config(|c| c.board.domains = 3), Some(ConfigError::Domains));
     assert_eq!(
-        config(|c| c.board.baud = 12_000_000),
+        config(|c| c.board.baud = 15_000_000),
         Some(ConfigError::Baud)
     );
     assert_eq!(

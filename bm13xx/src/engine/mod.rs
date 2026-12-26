@@ -553,18 +553,21 @@ impl<const N: usize> Engine<N> {
         Ok(())
     }
 
-    /// Restart the cores of one chip: bring it down to the start frequency, run the chip's restart
-    /// steps, which give it its wanted clock delay, and bring it back. The other chips go on.
-    pub fn restart_cores(&mut self, chip: ChipIndex) -> Result<(), Error> {
+    /// Restart the cores of one chip or of all: bring them down to the start frequency, run the
+    /// chip's restart steps on each, which give it its wanted clock delay, and bring them back. The
+    /// other chips go on. Ends with [`Event::CoresRestarted`].
+    pub fn restart_cores(&mut self, chips: Chips) -> Result<(), Error> {
         self.need_running()?;
-        let i = self.active(chip)?;
+        if let Chips::One(chip) = chips {
+            self.active(chip)?;
+        }
         if self.spec.core_restart.is_empty() {
             return Err(Error::Unsupported);
         }
         if self.work.work != Work::Idle {
             return Err(Error::Busy);
         }
-        self.work.start_restart(i as u16);
+        self.work.start_restart(chips);
         Ok(())
     }
 
@@ -659,6 +662,12 @@ impl<const N: usize> Engine<N> {
         let clock = self.frequency(chip).filter(|_| !quiet).unwrap_or_default();
         let hashes = clock.0 as f32 * self.spec.geometry.small_cores() as f32;
         hashes / (4_294_967_296.0 * difficulty as f32)
+    }
+
+    /// Leading zero bits the hash of a nonce has at least, going by what the chip says about it and
+    /// by the ticket mask. Its difficulty is about `2^(bits - 32)`; hash the header to know better.
+    pub fn reported_zero_bits(&self, nonce: &Nonce) -> u32 {
+        32 + self.chain.ticket_mask.count_ones() + nonce.extra_zero_bits as u32
     }
 
     /// Which chip and core would find this nonce (as it is put in the header).

@@ -131,7 +131,7 @@ pub enum Event {
     /// Everything that can be applied while running has been.
     Applied(Pending),
     /// The cores of this chip have been restarted and it is back at its frequency.
-    CoresRestarted(ChipIndex),
+    CoresRestarted(Chips),
     /// The core restart ended early: the chip fell silent.
     CoreRestartFailed(ChipIndex),
     /// A chip reported a value that is not the one it was given.

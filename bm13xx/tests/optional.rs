@@ -52,6 +52,20 @@ fn chips_find_the_first_bitcoin_blocks() {
                     let mask = 0x1fff_e000;
                     let share = check(&nonce, |_| Some(job.header), mask, 1.0);
                     shares += share.is_some() as u32;
+                    // The chip says how good a nonce is; the hash agrees.
+                    let hash = share.unwrap().hash;
+                    let mut bits = 0;
+                    for byte in hash.iter().rev() {
+                        bits += byte.leading_zeros();
+                        if *byte != 0 {
+                            break;
+                        }
+                    }
+                    let reported = rig.engine.reported_zero_bits(&nonce);
+                    match nonce.rolled {
+                        Rolled::VersionBits(_) => assert_eq!(reported, bits),
+                        Rolled::Midstate(_) => assert_eq!(reported, 32),
+                    }
                 }
             }
             assert_eq!(test.failing().count(), 0, "{} x {count}", kit.chip.name);

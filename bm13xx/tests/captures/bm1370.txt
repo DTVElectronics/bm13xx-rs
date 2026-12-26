@@ -4,7 +4,7 @@
 * 3c=80008b00 10
 * 3c=80008010 10
 * 14=000000ff 10
-- * 54=00000003 0 # only the S21 Pro sends this; the S21 XP writes 0x54 once, before the ramp
+- * 54=00000003 0 # the last write to 0x54, before the ramp, is the one that stays
 * 58=00011111 0
 b4 58=00013111 0
 a6 58=00013111 0

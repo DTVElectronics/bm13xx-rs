@@ -17,3 +17,34 @@ fn every_chip_comes_up_as_wanted() {
         }
     }
 }
+
+/// Every known board comes up with its preset and reaches the clock it was captured at.
+#[test]
+fn known_boards() {
+    let known = [
+        (&BM1362, boards::S19J_PRO),
+        (&BM1366, boards::S19_XP),
+        (&BM1366, boards::S19K_PRO),
+        (&BM1368, boards::S21),
+        (&BM1370, boards::S21_PRO),
+        (&BM1370, boards::S21_XP),
+        (&BM1372, boards::NAJA_DUO),
+        (&BM1373, boards::NAJA_DUO),
+    ];
+    for (kit, board) in known {
+        let config = Config {
+            board,
+            operating: Operating {
+                target: board.frequency.1,
+                ..kit.config(1).operating
+            },
+            ..kit.config(1)
+        };
+        let mut rig = Rig::new(kit, config);
+        rig.check = false; // Slow, and done above.
+        rig.bring_up();
+        rig.assert_as_wanted();
+        rig.assert_gentle();
+        assert_eq!(rig.verify(), 0);
+    }
+}

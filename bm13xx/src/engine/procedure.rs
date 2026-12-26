@@ -27,7 +27,12 @@ pub(super) enum Work {
     Idle,
     BringUp(BringUpStage),
     Apply,
-    Restart { chip: u16, stage: RestartStage },
+    /// `at`: the chip whose steps are being run.
+    Restart {
+        chips: Chips,
+        at: u16,
+        stage: RestartStage,
+    },
 }
 
 /// Where a list of steps is. It only moves on when an action has been reported done.
@@ -114,9 +119,10 @@ impl Procedure {
         self.tries = 0;
     }
 
-    pub fn start_restart(&mut self, chip: u16) {
+    pub fn start_restart(&mut self, chips: Chips) {
         self.start(Work::Restart {
-            chip,
+            chips,
+            at: 0,
             stage: RestartStage::Slow,
         });
     }
@@ -219,7 +225,7 @@ impl<const N: usize> Engine<N> {
             }
             Work::BringUp(BringUpStage::Steps) => self.steps_next(now, self.spec.bring_up, None),
             Work::Apply => self.apply_next(now),
-            Work::Restart { chip, stage } => self.restart_next(now, chip, stage),
+            Work::Restart { chips, at, stage } => self.restart_next(now, chips, at, stage),
         }
     }
 
@@ -341,45 +347,61 @@ impl<const N: usize> Engine<N> {
         Next::Again
     }
 
-    fn restart_next(&mut self, now: Instant, chip: u16, stage: RestartStage) -> Next {
-        let index = chip as usize;
-        if self.chips[index].is(SILENT) {
+    fn restart_next(&mut self, now: Instant, chips: Chips, at: u16, stage: RestartStage) -> Next {
+        if let Chips::One(chip) = chips
+            && self.chips[chip.0 as usize].is(SILENT)
+        {
             self.work.work = Work::Idle;
-            self.events.push(Event::CoreRestartFailed(ChipIndex(chip)));
+            self.events.push(Event::CoreRestartFailed(chip));
             return Next::Again;
         }
-        let done = match stage {
+        let chosen = move |i: usize| matches_chip(chips, Some(i));
+        let next = match stage {
             RestartStage::Slow => {
-                let slow = self.slow_code(index);
-                self.ramp_next(now, move |_, i| slow.filter(|_| i == index))
+                self.ramp_next(now, move |e, i| e.slow_code(i).filter(|_| chosen(i)))
             }
             RestartStage::Steps => {
-                let next = self.steps_next(now, self.spec.core_restart, Some(chip));
-                if self.work.cursor.step as usize >= self.spec.core_restart.len() {
+                if at >= self.count {
                     None
+                } else if !chosen(at as usize)
+                    || self.chips[at as usize].is(SILENT)
+                    || self.work.cursor.step as usize >= self.spec.core_restart.len()
+                {
+                    self.work.cursor = Cursor::default();
+                    self.work.work = Work::Restart {
+                        chips,
+                        at: at + 1,
+                        stage,
+                    };
+                    Some(Next::Again)
                 } else {
-                    Some(next)
+                    Some(self.steps_next(now, self.spec.core_restart, Some(at)))
                 }
             }
             RestartStage::Back => self.ramp_next(now, move |e, i| {
                 e.wanted_raw(i, Setting::HashFrequency)
-                    .filter(|_| i == index)
+                    .filter(|_| chosen(i))
             }),
         };
-        if let Some(next) = done {
+        if let Some(next) = next {
             return next;
         }
-        let stage = match stage {
-            RestartStage::Slow => RestartStage::Steps,
-            RestartStage::Steps => RestartStage::Back,
+        self.work.work = match stage {
+            RestartStage::Slow => Work::Restart {
+                chips,
+                at: 0,
+                stage: RestartStage::Steps,
+            },
+            RestartStage::Steps => Work::Restart {
+                chips,
+                at: 0,
+                stage: RestartStage::Back,
+            },
             RestartStage::Back => {
-                self.work.work = Work::Idle;
-                self.events.push(Event::CoresRestarted(ChipIndex(chip)));
-                return Next::Again;
+                self.events.push(Event::CoresRestarted(chips));
+                Work::Idle
             }
         };
-        self.work.work = Work::Restart { chip, stage };
-        self.work.cursor = Cursor::default();
         Next::Again
     }
 
