@@ -8,7 +8,9 @@ use std::rc::Rc;
 use bm13xx_asic::core_register::ProcessMonitorSelect;
 use bm13xx_asic::Asic;
 use bm13xx_chain::pattern::{KnownNonce, KnownNonceReport, BITCOIN_BLOCKS_0_TO_2};
-use bm13xx_chain::{Baud, Chain, ChipFreqsRamp, HashFreqRamp, HashFreqStep, Sensor, SensorRead};
+use bm13xx_chain::{
+    Baud, Chain, ChipFreqsRamp, HashFreqRamp, HashFreqStep, Sensor, SensorPoll, SensorRead,
+};
 use bm13xx_model::{Chain as Chips, JobFormat, Model};
 use bm13xx_protocol::response::{JobVersionResponse, ResponseType};
 use embedded_hal::digital::OutputPin;
@@ -1113,6 +1115,148 @@ async fn a_chip_keeps_its_own_frequency_while_mining() {
     mine_while_moving!(chain, board, chain.hash_freq_step(&mut ramp));
     assert_eq!(mhz(&board), [450.0; 4]);
     board.assert_clean();
+}
+
+/// The die temperatures of all the chips, read at once.
+struct Temperatures {
+    readings: Vec<(SensorRead, u64, Option<Option<f32>>)>,
+}
+
+impl Temperatures {
+    fn new(count: usize) -> Self {
+        let read = |index| (SensorRead::new(index, Sensor::DieTemp), 0, None);
+        Self {
+            readings: (0..count).map(read).collect(),
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.readings.iter().all(|(.., value)| value.is_some())
+    }
+
+    /// Runs the steps that are due, which take no time.
+    async fn poll<M: Model>(&mut self, chain: &mut Driver<bm1370::BM1370, M>, board: &Board<M>) {
+        let now = board.chips.borrow().now_ns();
+        for (read, due, value) in &mut self.readings {
+            if value.is_none() && *due <= now {
+                match chain.poll_sensor(read).await.unwrap() {
+                    SensorPoll::Wait { delay_ms } => *due = now + u64::from(delay_ms) * 1_000_000,
+                    SensorPoll::Done(celsius) => *value = Some(celsius),
+                }
+            }
+        }
+        assert_eq!(board.chips.borrow().now_ns(), now, "the chain was held up");
+    }
+}
+
+/// The temperatures of all the chips are read at once, during a frequency change, without a pause
+/// of the nonces.
+#[tokio::test]
+async fn sensors_do_not_hold_up_a_chain_that_mines() {
+    let (mut chain, board) = bring_up(
+        bm1370::BM1370::default(),
+        bm1370::model::Bm1370,
+        4,
+        MINING_AT_500,
+    )
+    .await;
+    for index in 0..4 {
+        let celsius = 50.0 + index as f32;
+        board.chips.borrow_mut().set_die_temperature(index, celsius);
+    }
+    mine(&mut chain, &board, 1).await;
+    board.hashes_per_ms.set(1_000);
+    let mut temperatures = Temperatures::new(4);
+    let mut ramp = HashFreqRamp::new(HertzU64::MHz(550));
+    let (mut ramp_due, mut ramping) = (0, true);
+    let (mut nonces, mut quiet, mut ms) = (0, 0, 0);
+    while !temperatures.done() || ramping {
+        temperatures.poll(&mut chain, &board).await;
+        if ramping && ramp_due <= ms {
+            match chain.hash_freq_step(&mut ramp).await.unwrap() {
+                Some(step) => ramp_due = ms + step.delay_ms,
+                None => ramping = false,
+            }
+        }
+        board.run(1_000_000);
+        ms += 1;
+        quiet += 1;
+        while let Some(response) = chain.poll_response().await.unwrap() {
+            assert!(matches!(response, ResponseType::JobVer(_)), "{response:?}");
+            (nonces, quiet) = (nonces + 1, 0);
+        }
+        assert!(quiet < 30, "no nonce for {quiet} ms");
+    }
+    assert!((2_500..5_000).contains(&ms), "{ms} ms");
+    assert!(nonces > 1_000);
+    for (index, (.., value)) in temperatures.readings.iter().enumerate() {
+        let celsius = value.flatten().unwrap();
+        assert!((celsius - 50.0 - index as f32).abs() < 0.2, "{celsius} °C");
+    }
+    assert_eq!(mhz(&board), [550.0; 4]);
+    board.hashes_per_ms.set(0);
+    board.assert_clean();
+}
+
+/// The first change of the frequency also writes the registers of the converter, whenever the
+/// reading starts.
+#[tokio::test]
+async fn a_sensor_is_read_during_the_first_frequency_change() {
+    for lead in 0..12 {
+        let (mut chain, board) =
+            enumerate(bm1370::BM1370::default(), bm1370::model::Bm1370, 2).await;
+        chain.init(256).await.unwrap();
+        board.chips.borrow_mut().set_die_temperature(1, 61.0);
+        let mut ramp = HashFreqRamp::new(HertzU64::MHz(500));
+        let mut temperatures = Temperatures::new(2);
+        let (mut steps, mut ramping) = (0, true);
+        while ramping || !temperatures.done() {
+            let mut delay_ms = 1;
+            if ramping {
+                match chain.hash_freq_step(&mut ramp).await.unwrap() {
+                    Some(step) => delay_ms = step.delay_ms,
+                    None => ramping = false,
+                }
+                steps += 1;
+            }
+            for _ in 0..delay_ms {
+                if steps > lead {
+                    temperatures.poll(&mut chain, &board).await;
+                }
+                board.run(1_000_000);
+            }
+        }
+        assert_eq!(mhz(&board), [500.0; 2]);
+        let celsius = temperatures.readings[1].2.flatten().unwrap();
+        assert!(
+            (celsius - 61.0).abs() < 0.2,
+            "{celsius} °C after {lead} steps"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_sensor_reading_ends_without_answers() {
+    let (mut chain, board) = bring_up(
+        bm1370::BM1370::default(),
+        bm1370::model::Bm1370,
+        4,
+        MINING_AT_500,
+    )
+    .await;
+    board.chips.borrow_mut().set_cut(Some(2));
+    let mut temperatures = Temperatures::new(4);
+    let mut ms = 0;
+    while !temperatures.done() {
+        temperatures.poll(&mut chain, &board).await;
+        assert_eq!(chain.poll_response().await.unwrap(), None);
+        board.run(1_000_000);
+        ms += 1;
+        assert!(ms < 10_000);
+    }
+    let answered = |index: usize| temperatures.readings[index].2.flatten().is_some();
+    assert_eq!([0, 1, 2, 3].map(answered), [true, true, false, false]);
+    assert_eq!(chain.read_die_temp(3).await.unwrap(), None);
 }
 
 #[path = "model/faults.rs"]

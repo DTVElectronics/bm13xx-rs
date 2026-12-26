@@ -125,6 +125,8 @@ const CORE_READ_POLL_US: u32 = 100;
 const CORE_MEASURE_DELAY_MS: u32 = 10;
 /// Reads of `I2CControl` waiting for the end of an I2C transaction.
 const I2C_POLLS: usize = 16;
+/// Answers awaited at once by sensor readings.
+const ANSWERS: usize = 8;
 /// Values read by one sensor reading sequence.
 const SENSOR_SAMPLES: usize = 64;
 
@@ -148,13 +150,15 @@ pub enum Sensor {
 
 /// ## A sensor reading of one asic, run one step at a time
 ///
-/// [`Chain::sensor_step`] runs it a command or a register read at a time, so that the chain's other
+/// [`Chain::poll_sensor`] runs it a command at a time and never waits, so that the chain's other
 /// uses ([`Chain::poll_response`], [`Chain::send_job`]) go on between the steps instead of waiting
-/// for the whole reading (about 2.5 s for a BM1370's die temperature).
+/// for the whole reading (about 2.5 s for a BM1370's die temperature). [`Chain::sensor_step`] does
+/// too, but waits for what follows each command.
 ///
 /// The reading holds its own progress: the chain's other changes (frequency, baud rate…) may run in
-/// between, and the step that returned an error is to run again. Two readings of the same asic
-/// share its converter: run one after the other.
+/// between, and so may the readings of other asics, up to 8 at once; the step that returned an
+/// error is to run again. Two readings of the same asic share its converter: run one after the
+/// other.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SensorRead {
@@ -163,6 +167,30 @@ pub struct SensorRead {
     samples: Vec<u32, SENSOR_SAMPLES>,
     answered: bool,
     seq: SequenceStep,
+    /// The register whose answer is awaited.
+    awaited: Option<u8>,
+    /// Time waited for it.
+    waited_ms: u32,
+}
+
+/// ## What follows a step of a [`SensorRead`]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum SensorPoll {
+    /// The reading goes on: run its next step after this time.
+    Wait { delay_ms: u32 },
+    /// The reading is over: its value, `None` if the asic has no such reading or did not answer
+    /// every read.
+    Done(Option<f32>),
+}
+
+/// An answer to a register read that a [`SensorRead`] awaits.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+struct Answer {
+    chip_addr: u8,
+    reg_addr: u8,
+    value: Option<u32>,
 }
 
 impl SensorRead {
@@ -174,6 +202,8 @@ impl SensorRead {
             samples: Vec::new(),
             answered: true,
             seq: SequenceStep::None,
+            awaited: None,
+            waited_ms: 0,
         }
     }
 
@@ -344,6 +374,8 @@ pub struct Chain<A, U, OB, OR, D> {
     /// [`Chain::poll_response`].
     #[cfg_attr(feature = "defmt", defmt(Debug2Format))]
     pending: Deque<ResponseType, PENDING_SIZE>,
+    /// Answers that the sensor readings await, the latest last.
+    answers: Vec<Answer, ANSWERS>,
     busy: OB,
     reset: OR,
     delay: D,
@@ -513,8 +545,26 @@ impl<
         self.receive().await
     }
 
-    /// Read what the UART has received, then parse the next response from the rx buffer.
+    /// The next response, but for the answers that the sensor readings await, which go to them.
     async fn receive(&mut self) -> Result<Option<ResponseType>, U::Error, OB::Error, OR::Error> {
+        loop {
+            let resp = self.receive_any().await?;
+            let Some(ResponseType::Reg(r)) = &resp else {
+                return Ok(resp);
+            };
+            let Some(answer) = self.answers.iter_mut().find(|a| {
+                a.value.is_none() && (a.chip_addr, a.reg_addr) == (r.chip_addr, r.reg_addr)
+            }) else {
+                return Ok(resp);
+            };
+            answer.value = Some(r.reg_value);
+        }
+    }
+
+    /// Read what the UART has received, then parse the next response from the rx buffer.
+    async fn receive_any(
+        &mut self,
+    ) -> Result<Option<ResponseType>, U::Error, OB::Error, OR::Error> {
         if self.uart.read_ready().map_err(Error::Io)? {
             let n = self
                 .uart
@@ -676,6 +726,16 @@ impl<
         self.rx_dropped
     }
 
+    /// Keeps a response for [`Chain::poll_response`].
+    fn keep(&mut self, resp: ResponseType) {
+        if let Err(resp) = self.pending.push_back(resp) {
+            warn!(
+                "Dropping {:?}: too many responses while waiting for a register",
+                resp
+            );
+        }
+    }
+
     /// Wait for the answer of chip `chip_addr` to a read of `reg_addr`. Other responses received
     /// meanwhile, nonces included, are kept for [`Chain::poll_response`] (up to `PENDING_SIZE`;
     /// beyond, they are dropped).
@@ -692,14 +752,7 @@ impl<
                 {
                     return Ok(Some(r.reg_value));
                 }
-                Some(other) => {
-                    if let Err(resp) = self.pending.push_back(other) {
-                        warn!(
-                            "Dropping {:?}: too many responses while waiting for a register",
-                            resp
-                        );
-                    }
-                }
+                Some(other) => self.keep(other),
                 None => {
                     self.delay.delay_ms(1).await;
                     waited_ms += 1;
@@ -902,14 +955,7 @@ impl<
                     answered += 1;
                     quiet_us = 0;
                 }
-                Some(other) => {
-                    if let Err(resp) = self.pending.push_back(other) {
-                        warn!(
-                            "Dropping {:?}: too many responses while reading core registers",
-                            resp
-                        );
-                    }
-                }
+                Some(other) => self.keep(other),
                 None => {
                     let limit = if answered == 0 {
                         CORE_READ_TIMEOUT_US
@@ -1083,12 +1129,133 @@ impl<
             .map(|v| v & 0x8000_0000 != 0))
     }
 
-    /// ## Run the next step of a sensor reading
+    /// ## Run the next step of a sensor reading, without waiting
     ///
-    /// Sends one command, or reads one register, with the delay that follows it. Returns `None`
-    /// while the reading goes on, then `Some` of its value once it is over: `Some(None)` if the asic
-    /// has no such reading or did not answer every read. Responses received while waiting for a
-    /// register, nonces included, are kept for [`Chain::poll_response`].
+    /// Sends at most one command and returns the time to wait before the next step, or the value
+    /// once the reading is over. The answers to its register reads come to it whoever receives
+    /// them: go on with [`Chain::poll_response`] in between, for the nonces not to pile up.
+    ///
+    /// ### Example
+    /// ```ignore
+    /// let mut read = SensorRead::new(0, Sensor::DieTemp);
+    /// let celsius = loop {
+    ///     match chain.poll_sensor(&mut read).await? {
+    ///         SensorPoll::Done(value) => break value,
+    ///         SensorPoll::Wait { delay_ms } => {
+    ///             // for `delay_ms`, the chain's other work: send the jobs, read the nonces
+    ///         }
+    ///     }
+    /// };
+    /// ```
+    pub async fn poll_sensor(
+        &mut self,
+        read: &mut SensorRead,
+    ) -> Result<SensorPoll, U::Error, OB::Error, OR::Error> {
+        if self.collect_answer(read, false).await? {
+            self.send_sensor_step(read).await
+        } else {
+            Ok(SensorPoll::Wait { delay_ms: 1 })
+        }
+    }
+
+    /// Takes the answer a sensor reading awaits, if any. Returns whether it awaits none any more,
+    /// having got it or waited too long. Once as many responses as it can keep wait for
+    /// [`Chain::poll_response`], it receives no more, or drops the next ones (`drop_responses`).
+    async fn collect_answer(
+        &mut self,
+        read: &mut SensorRead,
+        drop_responses: bool,
+    ) -> Result<bool, U::Error, OB::Error, OR::Error> {
+        let Some(reg_addr) = read.awaited else {
+            return Ok(true);
+        };
+        let chip_addr = (read.asic_index * self.asic_addr_interval) as u8;
+        let awaited = |a: &Answer| (a.chip_addr, a.reg_addr) == (chip_addr, reg_addr);
+        let answer = loop {
+            let answer = self.answers.iter().find(|a| awaited(a));
+            if let Some(value) = answer.and_then(|a| a.value) {
+                break Some(value);
+            }
+            if self.pending.is_full() && !drop_responses {
+                break None;
+            }
+            let Some(other) = self.receive().await? else {
+                break None;
+            };
+            self.keep(other);
+        };
+        match answer {
+            Some(value) => {
+                let _ = read.samples.push(value);
+            }
+            None if read.waited_ms < READ_TIMEOUT_MS => {
+                read.waited_ms += 1;
+                return Ok(false);
+            }
+            None => read.answered = false,
+        }
+        self.answers.retain(|a| !awaited(a));
+        read.awaited = None;
+        Ok(true)
+    }
+
+    /// Sends the next command of a sensor reading that awaits no answer.
+    async fn send_sensor_step(
+        &mut self,
+        read: &mut SensorRead,
+    ) -> Result<SensorPoll, U::Error, OB::Error, OR::Error> {
+        let chip_addr = (read.asic_index * self.asic_addr_interval) as u8;
+        let dest = Destination::Chip(chip_addr);
+        let mut asic = self.asic.clone();
+        *asic.sequence_mut() = read.seq.clone();
+        let step = match read.sensor {
+            Sensor::DieTemp => asic.die_temp_next(dest),
+            Sensor::SupplyVoltage(channel) => asic.supply_voltage_next(dest, channel),
+        };
+        let delay_ms = match step {
+            Some(SensorStep::Write(step)) => {
+                self.write(&step.cmd).await?;
+                step.delay_ms
+            }
+            Some(SensorStep::Read { reg_addr, delay_ms }) => {
+                self.write(&Command::read_reg(reg_addr, dest)).await?;
+                if self.answers.is_full() {
+                    // of a reading that was given up
+                    self.answers.remove(0);
+                }
+                let _ = self.answers.push(Answer {
+                    chip_addr,
+                    reg_addr,
+                    value: None,
+                });
+                read.awaited = Some(reg_addr);
+                read.waited_ms = 0;
+                delay_ms
+            }
+            None => {
+                let samples = read.answered.then_some(&read.samples);
+                return Ok(SensorPoll::Done(samples.and_then(
+                    |samples| match read.sensor {
+                        Sensor::DieTemp => self.asic.die_temp_celsius(samples),
+                        Sensor::SupplyVoltage(channel) => {
+                            self.asic.supply_voltage_mv(channel, samples)
+                        }
+                    },
+                )));
+            }
+        };
+        read.seq = core::mem::take(asic.sequence_mut());
+        self.asic = asic;
+        Ok(SensorPoll::Wait { delay_ms })
+    }
+
+    /// ## Run the next step of a sensor reading, and wait for what follows it
+    ///
+    /// As [`Chain::poll_sensor`], but the chain waits for the delay after the command and for the
+    /// answer to a register read. Returns `None` while the reading goes on, then `Some` of its
+    /// value once it is over: `Some(None)` if the asic has no such reading or did not answer every
+    /// read. Responses received while waiting for a register, nonces included, are kept for
+    /// [`Chain::poll_response`].
     ///
     /// ### Example
     /// ```ignore
@@ -1105,48 +1272,25 @@ impl<
         &mut self,
         read: &mut SensorRead,
     ) -> Result<Option<Option<f32>>, U::Error, OB::Error, OR::Error> {
-        let chip_addr = (read.asic_index * self.asic_addr_interval) as u8;
-        let dest = Destination::Chip(chip_addr);
-        let mut asic = self.asic.clone();
-        *asic.sequence_mut() = read.seq.clone();
-        let step = match read.sensor {
-            Sensor::DieTemp => asic.die_temp_next(dest),
-            Sensor::SupplyVoltage(channel) => asic.supply_voltage_next(dest, channel),
-        };
-        let seq = core::mem::take(asic.sequence_mut());
-        match step {
-            Some(SensorStep::Write(step)) => {
-                self.write(&step.cmd).await?;
-                self.asic = asic;
-                self.delay.delay_ms(step.delay_ms).await;
-            }
-            Some(SensorStep::Read { reg_addr, delay_ms }) => {
-                let cmd = Command::read_reg(reg_addr, dest);
-                self.write(&cmd).await?;
-                self.delay.delay_ms(delay_ms).await;
-                match self.wait_register(chip_addr, reg_addr).await? {
-                    Some(value) => {
-                        let _ = read.samples.push(value);
-                    }
-                    None => read.answered = false,
-                }
-            }
-            None => {
-                let value = if read.answered {
-                    match read.sensor {
-                        Sensor::DieTemp => self.asic.die_temp_celsius(&read.samples),
-                        Sensor::SupplyVoltage(channel) => {
-                            self.asic.supply_voltage_mv(channel, &read.samples)
-                        }
-                    }
-                } else {
-                    None
-                };
-                return Ok(Some(value));
-            }
+        // left by a step that was given up
+        self.wait_answer(read).await?;
+        match self.send_sensor_step(read).await? {
+            SensorPoll::Done(value) => return Ok(Some(value)),
+            SensorPoll::Wait { delay_ms } => self.delay.delay_ms(delay_ms).await,
         }
-        read.seq = seq;
+        self.wait_answer(read).await?;
         Ok(None)
+    }
+
+    /// Waits for the answer a sensor reading awaits, if any.
+    async fn wait_answer(
+        &mut self,
+        read: &mut SensorRead,
+    ) -> Result<(), U::Error, OB::Error, OR::Error> {
+        while !self.collect_answer(read, true).await? {
+            self.delay.delay_ms(1).await;
+        }
+        Ok(())
     }
 
     /// Runs a sensor reading to its end.
@@ -1304,7 +1448,7 @@ impl<
     ///
     /// Returns `None` if the asic has no die temperature reading or did not answer. Other
     /// responses received meanwhile, nonces included, are kept for [`Chain::poll_response`], up
-    /// to `PENDING_SIZE`: while hashing, run the reading with [`Chain::sensor_step`] instead.
+    /// to `PENDING_SIZE`: while hashing, run the reading with [`Chain::poll_sensor`] instead.
     pub async fn read_die_temp(
         &mut self,
         asic_index: usize,
@@ -1361,6 +1505,7 @@ impl<
             rx_free_pos: 0,
             rx_dropped: 0,
             pending: Deque::new(),
+            answers: Vec::new(),
             busy,
             reset,
             delay,
@@ -1479,6 +1624,7 @@ impl<
         let freq = self.asic.hash_freq();
         self.chip_freqs.iter_mut().for_each(|f| *f = freq);
         self.settings = Settings::new(self.asic_cnt);
+        self.answers.clear();
         self.clear_chip_nonce_counts();
         self.ticket_difficulty = 1;
         self.uart.set_baudrate(RESET_BAUDRATE);
@@ -2214,6 +2360,7 @@ mod tests {
             rx_free_pos: 0,
             rx_dropped: 0,
             pending: Deque::new(),
+            answers: heapless::Vec::new(),
             busy: MockPin,
             reset: MockPin,
             delay: MockDelay,
