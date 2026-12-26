@@ -8,7 +8,7 @@ use std::rc::Rc;
 use bm13xx_asic::core_register::ProcessMonitorSelect;
 use bm13xx_asic::Asic;
 use bm13xx_chain::pattern::{KnownNonce, KnownNonceReport, BITCOIN_BLOCKS_0_TO_2};
-use bm13xx_chain::{Baud, Chain, HashFreqRamp, Sensor, SensorRead};
+use bm13xx_chain::{Baud, Chain, ChipFreqsRamp, HashFreqRamp, HashFreqStep, Sensor, SensorRead};
 use bm13xx_model::{Chain as Chips, JobFormat, Model};
 use bm13xx_protocol::response::{JobVersionResponse, ResponseType};
 use embedded_hal::digital::OutputPin;
@@ -965,6 +965,81 @@ async fn a_sensor_is_read_during_a_frequency_change() {
         let hz = board.chips.borrow().core_frequency_hz(index, 0);
         assert_eq!(hz, 400_000_000, "chip {index}");
     }
+    board.assert_clean();
+}
+
+/// The hash frequency of each chip, in MHz.
+fn mhz<M: Model>(board: &Board<M>) -> Vec<f64> {
+    let chips = board.chips.borrow();
+    (0..chips.len())
+        .map(|index| chips.core_frequency_hz(index, 0) as f64 / 1e6)
+        .collect()
+}
+
+/// Mines between the steps of a frequency change, whose `$step` runs the next one: no core goes
+/// beyond its share of the nonces, and no chip moves by more than a step at once. The passes, and
+/// the nonces returned meanwhile.
+macro_rules! mine_while_moving {
+    ($chain:expr, $board:expr, $step:expr) => {{
+        let (mut passes, mut nonces, mut before) = (0, 0, mhz(&$board));
+        while let Some(HashFreqStep { delay_ms, new_job }) = $step.await.unwrap() {
+            assert!(sweeps(&$board, before.len(), None)
+                .iter()
+                .all(|&n| n <= 1 << 23));
+            let now = mhz(&$board);
+            for (before, now) in before.iter().zip(&now) {
+                assert!((before - now).abs() < 9.5, "{before} to {now} MHz");
+            }
+            before = now;
+            passes += usize::from(delay_ms != 0);
+            if new_job || delay_ms != 0 {
+                nonces += mine(&mut $chain, &$board, delay_ms.min(5)).await.len();
+            }
+        }
+        (passes, nonces)
+    }};
+}
+
+const MINING_AT_500: Setup = Setup {
+    bauds: &[1_000_000],
+    mhz: 500,
+    split: true,
+};
+
+#[tokio::test]
+async fn chips_move_one_by_one_while_mining() {
+    let (mut chain, board) = bring_up(
+        bm1370::BM1370::default(),
+        bm1370::model::Bm1370,
+        4,
+        MINING_AT_500,
+    )
+    .await;
+    let targets = [550, 425, 400, 525].map(HertzU64::MHz);
+    let mut ramp = ChipFreqsRamp::new(targets, HertzU64::kHz(6250), 5);
+    let (passes, nonces) = mine_while_moving!(chain, board, chain.chip_hash_freqs_step(&mut ramp));
+    // one chip of the only domain in each pass
+    assert_eq!(passes, 8 + 12 + 16 + 4);
+    assert!(nonces > 100);
+    assert_eq!(mhz(&board), [550.0, 425.0, 400.0, 525.0]);
+    assert_attribution(&chain, &board);
+    board.assert_clean();
+}
+
+#[tokio::test]
+async fn all_the_chips_move_in_each_pass() {
+    let (mut chain, board) = bring_up(
+        bm1370::BM1370::default(),
+        bm1370::model::Bm1370,
+        4,
+        MINING_AT_500,
+    )
+    .await;
+    let targets = [400, 400, 450, 500].map(HertzU64::MHz);
+    let mut ramp = ChipFreqsRamp::new(targets, HertzU64::kHz(6250), 5).all_at_once();
+    let (passes, _) = mine_while_moving!(chain, board, chain.chip_hash_freqs_step(&mut ramp));
+    assert_eq!(passes, 16);
+    assert_eq!(mhz(&board), [400.0, 400.0, 450.0, 500.0]);
     board.assert_clean();
 }
 

@@ -224,7 +224,51 @@ impl HashFreqRamp {
     }
 }
 
-/// ## What follows a step of a [`HashFreqRamp`]
+/// ## A change of the hash frequency of each chip, run one step at a time
+///
+/// [`Chain::chip_hash_freqs_step`] runs it a command at a time, as [`Chain::hash_freq_step`] does
+/// for a change of the whole chain, so that the chain goes on mining between the steps. It can be
+/// given up between two steps, and the step that returned an error is to run again.
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ChipFreqsRamp<T> {
+    targets: T,
+    step: HertzU64,
+    pass_delay_ms: u32,
+    all_at_once: bool,
+    stage: RampStage,
+    /// Where the pass is: the next group of chips to move one of.
+    group: usize,
+}
+
+impl<T: AsRef<[HertzU64]>> ChipFreqsRamp<T> {
+    /// A change to `targets` (in chain order, chips beyond them staying as they are) by steps of
+    /// `step`. In each pass, `pass_delay_ms` apart, one chip per voltage domain moves one step (see
+    /// [`Chain::set_domain_cnt`]).
+    pub fn new(targets: T, step: HertzU64, pass_delay_ms: u32) -> Self {
+        Self {
+            targets,
+            step,
+            pass_delay_ms,
+            all_at_once: false,
+            stage: RampStage::Start,
+            group: 0,
+        }
+    }
+
+    /// Move every chip one step in each pass instead of one chip per voltage domain, as a change
+    /// of the whole chain does: for the boards whose chips all have the same supply.
+    pub fn all_at_once(mut self) -> Self {
+        self.all_at_once = true;
+        self
+    }
+
+    pub fn targets(&self) -> &[HertzU64] {
+        self.targets.as_ref()
+    }
+}
+
+/// ## What follows a step of a [`HashFreqRamp`] or a [`ChipFreqsRamp`]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct HashFreqStep {
@@ -1552,9 +1596,7 @@ impl<
                     new_job: false,
                 }));
             }
-            let freq = self.asic.hash_freq();
-            let slower = freq < self.counting_freq;
-            let written = slower && self.set_hash_counting(freq).await?;
+            let written = self.lower_hash_counting().await?;
             ramp.stage = RampStage::End;
             if written {
                 return Ok(Some(HashFreqStep {
@@ -1581,6 +1623,13 @@ impl<
             self.counting_freq = freq;
         }
         Ok(written)
+    }
+
+    /// Writes the hash counting number of the fastest asic once it is slower than the one the
+    /// number is for. Returns whether it was written.
+    async fn lower_hash_counting(&mut self) -> Result<bool, U::Error, OB::Error, OR::Error> {
+        let top = self.top_chip_freq();
+        Ok(top < self.counting_freq && self.set_hash_counting(top).await?)
     }
 
     /// Frequency of the fastest asic.
@@ -1633,7 +1682,7 @@ impl<
     ///
     /// With version rolling enabled, the share of the nonces each core works on follows the fastest
     /// chip. When it gets shorter, a chain that mines may return some nonces twice until its next
-    /// job.
+    /// job: use [`Chain::chip_hash_freqs_step`], which also moves all the chips at once if asked.
     ///
     /// ### Errors
     ///
@@ -1645,49 +1694,124 @@ impl<
         step: HertzU64,
         pass_delay_ms: u32,
     ) -> Result<(), U::Error, OB::Error, OR::Error> {
-        let cnt = self.asic_cnt.min(targets.len()).min(self.chip_freqs.len());
-        if cnt == 0 {
-            return Ok(());
+        let mut ramp = ChipFreqsRamp::new(targets, step, pass_delay_ms);
+        while let Some(step) = self.chip_hash_freqs_step(&mut ramp).await? {
+            self.delay.delay_ms(step.delay_ms).await;
         }
-        let domain_cnt = self.domain_cnt.clamp(1, cnt);
-        let domain_asic_cnt = cnt.div_ceil(domain_cnt);
-        if let Some(&top) = targets[..cnt].iter().max() {
-            if top > self.counting_freq {
-                self.set_hash_counting(top).await?;
+        Ok(())
+    }
+
+    /// ## Run the next step of a change of the hash frequency of each chip
+    ///
+    /// Moves one chip one step and returns what must follow it, `None` once every chip is at its
+    /// target. With version rolling enabled, the share of the nonces each core works on follows
+    /// the fastest chip, as in [`Chain::hash_freq_step`].
+    ///
+    /// ### Errors
+    ///
+    /// - I/O error
+    /// - Unsupported: the chip cannot be set alone
+    ///
+    /// ### Example
+    /// ```ignore
+    /// let targets = [HertzU64::MHz(525), HertzU64::MHz(500)];
+    /// let mut ramp = ChipFreqsRamp::new(targets, HertzU64::kHz(6250), 100);
+    /// while let Some(step) = chain.chip_hash_freqs_step(&mut ramp).await? {
+    ///     if step.new_job {
+    ///         chain.send_job(/* … */).await?;
+    ///     }
+    ///     // for `step.delay_ms`, the chain's other work: send the jobs, read the nonces
+    /// }
+    /// ```
+    pub async fn chip_hash_freqs_step<T: AsRef<[HertzU64]>>(
+        &mut self,
+        ramp: &mut ChipFreqsRamp<T>,
+    ) -> Result<Option<HashFreqStep>, U::Error, OB::Error, OR::Error> {
+        let targets = ramp.targets.as_ref();
+        let target = |chain: &Self, i: usize| *targets.get(i).unwrap_or(&chain.chip_freqs[i]);
+        if ramp.stage == RampStage::Start {
+            let top = (0..self.chip_freqs.len()).map(|i| target(self, i)).max();
+            let faster = top.filter(|&top| top > self.counting_freq);
+            let written = match faster {
+                Some(top) => self.set_hash_counting(top).await?,
+                None => false,
+            };
+            ramp.stage = RampStage::Moving;
+            if written {
+                return Ok(Some(HashFreqStep {
+                    delay_ms: 0,
+                    new_job: true,
+                }));
             }
         }
-        loop {
-            let mut moved = false;
-            for domain in 0..domain_cnt {
-                let start = domain * domain_asic_cnt;
-                let end = (start + domain_asic_cnt).min(cnt);
-                let Some(i) = (start..end).find(|&i| self.chip_freqs[i] != targets[i]) else {
-                    continue;
-                };
-                let (current, target) = (self.chip_freqs[i], targets[i]);
-                let freq = if target > current + step {
-                    current + step
-                } else if current > target + step {
-                    current - step
-                } else {
-                    target
-                };
-                let dest = Destination::Chip((i * self.asic_addr_interval) as u8);
-                if !self.run(|a| a.set_chip_hash_freq_next(dest, freq)).await? {
-                    return Err(Error::Unsupported);
-                }
-                self.chip_freqs[i] = freq;
-                moved = true;
+        if ramp.stage != RampStage::End {
+            let group_cnt = if ramp.all_at_once {
+                self.asic_cnt
+            } else {
+                self.domain_cnt
+            };
+            if let Some(over) = self
+                .move_next_chip(&mut ramp.group, group_cnt, ramp.step, target)
+                .await?
+            {
+                return Ok(Some(HashFreqStep {
+                    delay_ms: if over { ramp.pass_delay_ms } else { 0 },
+                    new_job: false,
+                }));
             }
-            if !moved {
-                let top = self.top_chip_freq();
-                if top < self.counting_freq {
-                    self.set_hash_counting(top).await?;
-                }
-                return Ok(());
+            let written = self.lower_hash_counting().await?;
+            ramp.stage = RampStage::End;
+            if written {
+                return Ok(Some(HashFreqStep {
+                    delay_ms: 0,
+                    new_job: false,
+                }));
             }
-            self.delay.delay_ms(pass_delay_ms).await;
         }
+        Ok(None)
+    }
+
+    /// Moves a chip one step of `step` towards its `target`: the first one that is not there of
+    /// the first of the `group_cnt` groups of chips, from `group` on, that has one. Returns whether
+    /// this ends the pass, `None` if every chip is at its target.
+    async fn move_next_chip(
+        &mut self,
+        group: &mut usize,
+        group_cnt: usize,
+        step: HertzU64,
+        target: impl Fn(&Self, usize) -> HertzU64,
+    ) -> Result<Option<bool>, U::Error, OB::Error, OR::Error> {
+        let cnt = self.chip_freqs.len();
+        let group_cnt = group_cnt.clamp(1, cnt.max(1));
+        let group_asic_cnt = cnt.div_ceil(group_cnt);
+        let next = |chain: &Self, from: usize| {
+            (from..group_cnt).find_map(|group| {
+                let start = group * group_asic_cnt;
+                let end = (start + group_asic_cnt).min(cnt);
+                (start..end)
+                    .find(|&i| chain.chip_freqs[i] != target(chain, i))
+                    .map(|i| (group, i))
+            })
+        };
+        let Some((moved, i)) = next(self, *group).or_else(|| next(self, 0)) else {
+            return Ok(None);
+        };
+        let (current, target) = (self.chip_freqs[i], target(self, i));
+        let freq = if target > current + step {
+            current + step
+        } else if current > target + step {
+            current - step
+        } else {
+            target
+        };
+        let dest = Destination::Chip((i * self.asic_addr_interval) as u8);
+        if !self.run(|a| a.set_chip_hash_freq_next(dest, freq)).await? {
+            return Err(Error::Unsupported);
+        }
+        self.chip_freqs[i] = freq;
+        let over = next(self, moved + 1).is_none();
+        *group = if over { 0 } else { moved + 1 };
+        Ok(Some(over))
     }
 
     /// ## Get the nonces received from each chip since the last clear
