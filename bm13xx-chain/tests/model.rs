@@ -1043,5 +1043,77 @@ async fn all_the_chips_move_in_each_pass() {
     board.assert_clean();
 }
 
+/// A change of the whole chain after its chips were set one by one: none jumps, and once there
+/// they move together again.
+async fn check_chain_change_after_chip_changes<A: Asic + Clone, M: Model>(asic: A, model: M) {
+    let (mut chain, board) = enumerate(asic, model, 4).await;
+    chain.init(256).await.unwrap();
+    chain.set_hash_freq(HertzU64::MHz(500)).await.unwrap();
+    let targets = [500, 400, 300, 550].map(HertzU64::MHz);
+    let step = HertzU64::kHz(6250);
+    chain.set_chip_hash_freqs(&targets, step, 0).await.unwrap();
+    assert_eq!(mhz(&board), [500.0, 400.0, 300.0, 550.0]);
+    // 640 MHz is not a frequency of the PLL
+    for (target, passes) in [(525, 36), (450, 12), (640, 31), (500, 23)] {
+        let mut ramp = HashFreqRamp::new(HertzU64::MHz(target));
+        let (mut moves, mut before) = (0, mhz(&board));
+        while let Some(step) = chain.hash_freq_step(&mut ramp).await.unwrap() {
+            let now = mhz(&board);
+            let moved = before.iter().zip(&now).filter(|(a, b)| a != b).count();
+            for (before, now) in before.iter().zip(&now) {
+                assert!((before - now).abs() < 9.5, "{before} to {now} MHz");
+            }
+            // the first change moves the chips one by one
+            assert!(moved == 0 || moved == if target == 525 { 1 } else { 4 });
+            before = now;
+            moves += usize::from(step.delay_ms != 0 && moved != 0);
+        }
+        assert_eq!(moves, passes, "{target} MHz");
+        let hz = chain.asic().hash_freq().to_Hz();
+        assert!((hz as f64 / 1e6 - target as f64).abs() < 1.0);
+        assert_eq!(mhz(&board), [hz as f64 / 1e6; 4]);
+    }
+    board.assert_clean();
+}
+
+#[tokio::test]
+async fn a_chain_change_does_not_make_a_chip_jump() {
+    check_chain_change_after_chip_changes(bm1362::BM1362::default(), bm1362::model::Bm1362).await;
+    check_chain_change_after_chip_changes(bm1366::BM1366::default(), bm1366::model::Bm1366).await;
+    check_chain_change_after_chip_changes(bm1368::BM1368::default(), bm1368::model::Bm1368).await;
+    check_chain_change_after_chip_changes(bm1370::BM1370::default(), bm1370::model::Bm1370).await;
+    check_chain_change_after_chip_changes(bm1372::BM1372::default(), bm1372::model::Bm1372).await;
+    check_chain_change_after_chip_changes(bm1397::BM1397::default(), bm1397::model::Bm1397).await;
+}
+
+#[tokio::test]
+async fn a_chip_keeps_its_own_frequency_while_mining() {
+    let (mut chain, board) = bring_up(
+        bm1370::BM1370::default(),
+        bm1370::model::Bm1370,
+        4,
+        MINING_AT_500,
+    )
+    .await;
+    chain.set_chip_own_hash_freq(2, Some(HertzU64::MHz(400)));
+    assert_eq!(chain.chip_own_hash_freq(2), Some(HertzU64::MHz(400)));
+    for (chain_mhz, chip_mhz) in [(525, 400), (300, 400), (450, 400)] {
+        let mut ramp = HashFreqRamp::new(HertzU64::MHz(chain_mhz));
+        let (_, nonces) = mine_while_moving!(chain, board, chain.hash_freq_step(&mut ramp));
+        assert!(nonces > 10);
+        let expected = [chain_mhz, chain_mhz, chip_mhz, chain_mhz].map(HertzU64::MHz);
+        assert_eq!(chain.chip_hash_freqs(), expected);
+        assert_eq!(mhz(&board), expected.map(|freq| freq.to_Hz() as f64 / 1e6));
+        // the shares follow the fastest chip
+        let fastest = if chain_mhz > chip_mhz { 0 } else { 2 };
+        assert!(sweeps(&board, 4, None)[fastest] > (1 << 23) * 3 / 4);
+    }
+    chain.set_chip_own_hash_freq(2, None);
+    let mut ramp = HashFreqRamp::new(HertzU64::MHz(450));
+    mine_while_moving!(chain, board, chain.hash_freq_step(&mut ramp));
+    assert_eq!(mhz(&board), [450.0; 4]);
+    board.assert_clean();
+}
+
 #[path = "model/faults.rs"]
 mod faults;

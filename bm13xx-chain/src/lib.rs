@@ -71,7 +71,7 @@ pub mod known;
 pub mod pattern;
 pub mod tuning;
 
-use core::time::Duration;
+use core::{num::NonZeroU32, time::Duration};
 
 pub use self::error::{Error, Result};
 use self::fmt::Bytes;
@@ -112,6 +112,8 @@ const PENDING_SIZE: usize = 16;
 const RESET_BAUDRATE: u32 = 115_200;
 /// Enumeration stops once no ChipIdentification reply has come for this long.
 const ENUM_QUIET_MS: u32 = 100;
+/// Step of the chips of a chain that each move by a command of their own.
+const CHIP_FREQ_STEP: HertzU64 = HertzU64::kHz(6250);
 /// Time to wait for the answer to a register read.
 const READ_TIMEOUT_MS: u32 = 100;
 /// Time to wait for the first core's answer to a core register read, then for each next one.
@@ -189,12 +191,30 @@ impl SensorRead {
 /// [`Chain::hash_freq_step`] runs it a command at a time, so that the chain goes on mining between
 /// the steps ([`Chain::send_job`], [`Chain::poll_response`]). It can be given up between two steps
 /// for a change to another frequency, and the step that returned an error is to run again.
+///
+/// The chips move together, by one command to all of them. When some are not at the frequency of
+/// the others ([`Chain::set_chip_hash_freqs`]), or keep their own
+/// ([`Chain::set_chip_own_hash_freq`]), each one moves by a command of its own instead, all of
+/// them one step in each pass, from the frequency it is at.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct HashFreqRamp {
     target: HertzU64,
     stage: RampStage,
     seq: SequenceStep,
+    chips: Option<ChipPasses>,
+}
+
+/// Progress of a [`HashFreqRamp`] whose chips each move by a command of their own.
+#[derive(Debug, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+struct ChipPasses {
+    /// The next chip of the pass.
+    group: usize,
+    /// Time to wait after a pass.
+    delay_ms: u32,
+    /// The chip model is at the target.
+    model_moved: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -216,6 +236,7 @@ impl HashFreqRamp {
             target,
             stage: RampStage::Start,
             seq: SequenceStep::None,
+            chips: None,
         }
     }
 
@@ -331,6 +352,8 @@ pub struct Chain<A, U, OB, OR, D> {
     chip_nonce_space: usize,
     /// Hash frequency of each chip.
     chip_freqs: Vec<HertzU64, MAX_ASIC_CNT>,
+    /// Hash frequency each chip keeps whatever that of the chain, in Hz.
+    chip_own_freqs: Vec<Option<NonZeroU32>, MAX_ASIC_CNT>,
     /// What is known of the settings of each chip.
     settings: Settings,
     /// Hash frequency the chips' hash counting number is for, once version rolling has set it: at
@@ -1345,6 +1368,7 @@ impl<
             version_rolling_mask: None,
             chip_nonce_space: 0,
             chip_freqs: Vec::new(),
+            chip_own_freqs: Vec::new(),
             settings: Settings::new(0),
             counting_freq: HertzU64::Hz(0),
             chip_nonces: Vec::new(),
@@ -1396,6 +1420,7 @@ impl<
         chain.asic_cnt = asic_cnt;
         let freq = chain.asic.hash_freq();
         chain.chip_freqs = (0..asic_cnt).map(|_| freq).collect();
+        chain.chip_own_freqs = (0..asic_cnt).map(|_| None).collect();
         chain.settings = Settings::new(asic_cnt);
         chain.chip_nonces = (0..asic_cnt).map(|_| 0).collect();
         #[cfg(feature = "nonce-check")]
@@ -1572,8 +1597,14 @@ impl<
         ramp: &mut HashFreqRamp,
     ) -> Result<Option<HashFreqStep>, U::Error, OB::Error, OR::Error> {
         if ramp.stage == RampStage::Start {
-            let faster = ramp.target > self.counting_freq;
-            let written = faster && self.set_hash_counting(ramp.target).await?;
+            let common = self.asic.hash_freq();
+            let together = self.chip_own_freqs.iter().all(Option::is_none)
+                && self.chip_freqs.iter().all(|&freq| freq == common);
+            ramp.chips = (!together).then(ChipPasses::default);
+            let top = (0..self.chip_freqs.len())
+                .map(|i| self.chip_target(i, ramp.target))
+                .fold(HertzU64::Hz(0), HertzU64::max);
+            let written = top > self.counting_freq && self.set_hash_counting(top).await?;
             ramp.stage = RampStage::Counting;
             if written {
                 return Ok(Some(HashFreqStep {
@@ -1584,7 +1615,14 @@ impl<
         }
         if ramp.stage != RampStage::End {
             let target = ramp.target;
-            if let Some(delay_ms) = self
+            if let Some(chips) = &mut ramp.chips {
+                if let Some(delay_ms) = self.step_each_chip(target, &mut ramp.seq, chips).await? {
+                    return Ok(Some(HashFreqStep {
+                        delay_ms,
+                        new_job: false,
+                    }));
+                }
+            } else if let Some(delay_ms) = self
                 .step(&mut ramp.seq, |a| a.set_hash_freq_next(target))
                 .await?
             {
@@ -1603,6 +1641,67 @@ impl<
                     delay_ms: 0,
                     new_job: false,
                 }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The hash frequency of an asic once that of the chain is `target`.
+    fn chip_target(&self, asic_index: usize, target: HertzU64) -> HertzU64 {
+        match self.chip_own_freqs.get(asic_index) {
+            Some(Some(own)) => HertzU64::Hz(own.get().into()),
+            _ => target,
+        }
+    }
+
+    /// Runs the next step of a change of the chain to `target` whose chips each move by a command
+    /// of their own. The chip model goes through its command list, `seq` being its progress, for
+    /// the delays and the commands that do not set the frequency. Returns the delay that follows,
+    /// `None` once the change is over.
+    async fn step_each_chip(
+        &mut self,
+        target: HertzU64,
+        seq: &mut SequenceStep,
+        chips: &mut ChipPasses,
+    ) -> Result<Option<u32>, U::Error, OB::Error, OR::Error> {
+        loop {
+            if chips.group == 0 && !chips.model_moved {
+                let mut asic = self.asic.clone();
+                *asic.sequence_mut() = seq.clone();
+                let step = asic.set_hash_freq_next(target);
+                let other = step
+                    .as_ref()
+                    .filter(|step| step.cmd[5] != PLL0Parameter::ADDR);
+                if let Some(step) = other {
+                    self.write(&step.cmd).await?;
+                }
+                let other = other.is_some();
+                *seq = core::mem::take(asic.sequence_mut());
+                self.asic = asic;
+                match step {
+                    Some(step) if other => return Ok(Some(step.delay_ms)),
+                    Some(step) => chips.delay_ms = step.delay_ms,
+                    None => chips.model_moved = true,
+                }
+            }
+            let each = self.chip_freqs.len();
+            let to = |chain: &Self, i| chain.chip_target(i, target);
+            if let Some(over) = self
+                .move_next_chip(&mut chips.group, each, CHIP_FREQ_STEP, to)
+                .await?
+            {
+                return Ok(Some(if over { chips.delay_ms } else { 0 }));
+            }
+            // the chips may be there before the chip model
+            if chips.model_moved {
+                break;
+            }
+        }
+        // where the PLL of the chips that follow the chain ended
+        let freq = self.asic.hash_freq();
+        for (chip, own) in self.chip_freqs.iter_mut().zip(&self.chip_own_freqs) {
+            if own.is_none() {
+                *chip = freq;
             }
         }
         Ok(None)
@@ -1666,10 +1765,29 @@ impl<
 
     /// ## Get the hash frequency of each chip
     ///
-    /// In chain order. [`Chain::set_hash_freq`] sets them all, [`Chain::set_chip_hash_freqs`] one by
-    /// one.
+    /// In chain order. [`Chain::set_hash_freq`] sets them all but those of the asics that have their
+    /// own ([`Chain::set_chip_own_hash_freq`]), [`Chain::set_chip_hash_freqs`] one by one.
     pub fn chip_hash_freqs(&self) -> &[HertzU64] {
         &self.chip_freqs
+    }
+
+    /// ## Give one asic a hash frequency of its own, or that of the chain again
+    ///
+    /// For an asic that cannot follow the others, or can go faster. The next change of the
+    /// frequency of the chain ([`Chain::set_hash_freq`], [`Chain::hash_freq_step`]) moves the asic
+    /// to it, or leaves it there: change to the frequency the chain is at to move this asic alone.
+    /// `None` gives it the frequency of the chain again.
+    pub fn set_chip_own_hash_freq(&mut self, asic_index: usize, freq: Option<HertzU64>) {
+        if let Some(own) = self.chip_own_freqs.get_mut(asic_index) {
+            *own = freq
+                .and_then(|freq| NonZeroU32::new(u32::try_from(freq.to_Hz()).unwrap_or(u32::MAX)));
+        }
+    }
+
+    /// ## Get the hash frequency of its own of one asic
+    pub fn chip_own_hash_freq(&self, asic_index: usize) -> Option<HertzU64> {
+        let own = self.chip_own_freqs.get(asic_index)?;
+        own.map(|freq| HertzU64::Hz(freq.get().into()))
     }
 
     /// ## Set the hash frequency of each chip
@@ -1914,15 +2032,15 @@ impl<
             let (asic_cnt, interval) = (self.asic_cnt, self.asic_addr_interval);
             self.run(|a| a.set_version_rolling_next(mask, asic_cnt, interval))
                 .await?;
-            // a chip may have been set faster than the chain
+            // the chips may not be at the frequency of the chain
             let (common, top) = (self.asic.hash_freq(), self.top_chip_freq());
-            if top > common {
+            if top != common {
                 self.run(|a| a.set_hash_counting_next(top, asic_cnt, interval))
                     .await?;
             }
             // only once all is written, for the operation to run again if a write broke
             self.version_rolling_mask = Some(mask);
-            self.counting_freq = top.max(common);
+            self.counting_freq = top;
             self.delay.delay_ms(100).await;
             // when hw version rolling is enabled, the small cores split version_space and not nonce_space anymore
             self.chip_nonce_space <<= self
@@ -2103,6 +2221,7 @@ mod tests {
             version_rolling_mask: None,
             chip_nonce_space: 0,
             chip_freqs: heapless::Vec::from_slice(&[HertzU64::MHz(50)]).unwrap(),
+            chip_own_freqs: heapless::Vec::from_slice(&[None]).unwrap(),
             settings: Settings::new(1),
             counting_freq: HertzU64::Hz(0),
             chip_nonces: heapless::Vec::from_slice(&[0]).unwrap(),
@@ -2209,6 +2328,7 @@ mod tests {
         chain.asic_addr_interval = asic_addr_interval;
         chain.domain_cnt = domain_cnt;
         chain.chip_freqs = (0..asic_cnt).map(|_| HertzU64::MHz(50)).collect();
+        chain.chip_own_freqs = (0..asic_cnt).map(|_| None).collect();
         chain.settings = Settings::new(asic_cnt);
         chain.chip_nonces = (0..asic_cnt).map(|_| 0).collect();
         #[cfg(feature = "nonce-check")]
