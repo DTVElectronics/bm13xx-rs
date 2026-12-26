@@ -25,7 +25,9 @@ const INACTIVE: u8 = 0x43;
 const JOB: u8 = 0x21;
 
 /// Room for a probe behind the filler that finishes off the longest frame.
-const BUFFER: usize = MAX_FRAME + 7;
+const BUFFER: usize = MAX_FRAME + READ_FRAME;
+/// Length of a register read.
+const READ_FRAME: usize = 7;
 
 /// A frame ready to be sent.
 #[derive(Clone, Copy)]
@@ -153,7 +155,11 @@ impl Frame {
     /// Five checksum bits are easily right by chance, and the chip would then obey a command nobody
     /// gave. So the filler is chosen such that no beginning of this frame gets a right checksum.
     pub(crate) fn filler(&self) -> (u8, u8) {
-        let frame = self.bytes();
+        let mut frame = self.bytes();
+        if frame.first().is_some_and(|&first| first != PREAMBLE[0]) {
+            // The last frame was such a filler already, with a read behind it.
+            frame = &frame[frame.len() - READ_FRAME..];
+        }
         let need = frame.len().saturating_sub(1);
         if need > 10 {
             // A job. Its checksum has 16 bits, and a wrong job does no harm.

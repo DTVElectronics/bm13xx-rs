@@ -375,6 +375,8 @@ impl<const N: usize> Engine<N> {
         if failed.op == Op::Job {
             self.job_failed();
         }
+        // A step of a ramp may have arrived all the same, and then its wait begins now.
+        self.work.round_base = self.work.round_base.max(failed.wire_end);
         match self.phase {
             Phase::Down => {
                 self.reset_retry = now.after(RESET_RETRY);

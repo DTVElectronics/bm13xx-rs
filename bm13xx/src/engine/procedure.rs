@@ -65,6 +65,8 @@ pub(super) struct Procedure {
     pub hold_until: Instant,
     expect: Expect,
     pub tries: u8,
+    /// Most chips that answered one ID read.
+    counted: u16,
     /// Chips are moving; the wait of this round has not begun.
     pub round_open: bool,
     pub round_settle: u32,
@@ -94,6 +96,7 @@ impl Procedure {
         hold_until: Instant::from_micros(0),
         expect: Expect::Nothing,
         tries: 0,
+        counted: 0,
         round_open: false,
         round_settle: 0,
         round_base: Instant::from_micros(0),
@@ -296,6 +299,14 @@ impl<const N: usize> Engine<N> {
 
     fn chips_counted(&mut self, found: u16) {
         let expected = self.board.chips;
+        let found = found.max(self.work.counted);
+        if found < expected && self.work.tries + 1 < TRIES {
+            // An answer may have been lost. Ask again, and believe the best count.
+            self.work.tries += 1;
+            self.work.counted = found;
+            return;
+        }
+        self.work.tries = 0;
         let fewer = self.board.count == crate::board::CountPolicy::AcceptFewer;
         if found == expected || (fewer && found > 0 && found < expected) {
             debug!("{} chips", found);
