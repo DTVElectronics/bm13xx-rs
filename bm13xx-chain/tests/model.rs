@@ -17,6 +17,7 @@ use embedded_hal::digital::OutputPin;
 use embedded_hal_async::delay::DelayNs;
 use embedded_io_async::{Read, ReadReady, Write};
 use fugit::HertzU64;
+use sha2::{Digest, Sha256};
 
 /// The chips, and what the host computes of their hashes.
 struct Board<M: Model> {
@@ -843,9 +844,85 @@ async fn bm1397_nonces_name_their_chip_and_core() {
     for index in 0..CHIPS {
         let found = board.chips.borrow().chip(index).unwrap().nonces();
         assert!(found > 0, "chip {index} found no nonce");
-        assert_eq!(chain.chip_nonce_counts()[index], found, "chip {index}");
+        assert_eq!(counted(&chain, index), found, "chip {index}");
     }
     board.assert_clean();
+}
+
+/// The zero bits the hash of a block header starts with.
+fn zero_bits(header: &[u8; 80]) -> u32 {
+    let hash = Sha256::digest(Sha256::digest(header));
+    let zeros = hash.iter().rev().take_while(|&&byte| byte == 0).count();
+    8 * zeros as u32 + hash[31 - zeros].leading_zeros()
+}
+
+/// Sends the work of a block with each of `versions` to chips that do not roll the version, and
+/// checks the hash of the nonces they return: how many for each version.
+async fn mine_versions<A: Asic + Clone, M: Model>(
+    chain: &mut Driver<A, M>,
+    board: &Board<M>,
+    versions: &[u32],
+) -> Vec<u32> {
+    let mut work = BITCOIN_BLOCKS_0_TO_2[1];
+    board.chips.borrow_mut().set_easy_bits(Some(EASY_BITS));
+    let job_id = chain
+        .send_job_versions(
+            versions,
+            work.prev_block_header_hash,
+            work.merkle_root,
+            work.n_bits,
+            work.n_time,
+        )
+        .await
+        .unwrap();
+    let mut nonces = vec![0; versions.len()];
+    for step in 0..120 {
+        // the last ones only let the responses come
+        board.hashes_per_ms.set(if step < 100 { 1_000 } else { 0 });
+        board.run(1_000_000);
+        while let Some(response) = chain.poll_response().await.unwrap() {
+            #[cfg(feature = "nonce-check")]
+            assert!(chain.share_zero_bits(&response) >= Some(EASY_BITS));
+            let ResponseType::Job(job) = response else {
+                panic!("{response:?}");
+            };
+            assert_eq!(job.job_id, usize::from(job_id));
+            work.version = versions[job.midstate_id];
+            work.nonce = job.nonce;
+            assert!(zero_bits(&header(&work)) >= EASY_BITS, "{job:?}");
+            nonces[job.midstate_id] += 1;
+        }
+    }
+    nonces
+}
+
+/// Without version rolling, the chips hash the midstates of the versions they are given.
+async fn check_jobs_without_version_rolling<A: Asic + Clone, M: Model>(asic: A, model: M) {
+    let (mut chain, board) = enumerate(asic, model, 2).await;
+    chain.init(256).await.unwrap();
+    chain.change_baudrate(1_000_000).await.unwrap();
+    chain.reset_all_cores().await.unwrap();
+    chain.set_hash_freq(HertzU64::MHz(200)).await.unwrap();
+    let versions = [0x2000_0000, 0x2000_2000, 0x2000_4000, 0x2000_6000];
+    for count in [1, 4] {
+        let nonces = mine_versions(&mut chain, &board, &versions[..count]).await;
+        assert!(nonces.iter().all(|&count| count > 5), "{nonces:?}");
+    }
+    for versions in [&[][..], &[0; 5]] {
+        let job = chain.send_job_versions(versions, [0; 32], [0; 32], 0, 0);
+        assert_eq!(job.await, Err(bm13xx_chain::Error::Unsupported));
+    }
+    board.assert_clean();
+}
+
+#[tokio::test]
+async fn jobs_do_not_need_version_rolling() {
+    check_jobs_without_version_rolling(bm1362::BM1362::default(), bm1362::model::Bm1362).await;
+    check_jobs_without_version_rolling(bm1366::BM1366::default(), bm1366::model::Bm1366).await;
+    check_jobs_without_version_rolling(bm1368::BM1368::default(), bm1368::model::Bm1368).await;
+    check_jobs_without_version_rolling(bm1370::BM1370::default(), bm1370::model::Bm1370).await;
+    check_jobs_without_version_rolling(bm1372::BM1372::default(), bm1372::model::Bm1372).await;
+    check_jobs_without_version_rolling(bm1397::BM1397::default(), bm1397::model::Bm1397).await;
 }
 
 #[tokio::test]

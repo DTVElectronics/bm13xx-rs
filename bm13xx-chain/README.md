@@ -39,7 +39,7 @@ chain.enable_version_rolling(0x1fff_e000).await?;
 
 - `defmt` or `log`: logging (one at most);
 - `nonce-check`: check each nonce against the job it was found for and count the hardware errors
-  of each chip (adds [`sha2`](https://crates.io/crates/sha2)).
+  of each chip.
 
 Part of the [`bm13xx-rs`](https://github.com/GPTechinno/bm13xx-rs) workspace.
 

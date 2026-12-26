@@ -67,6 +67,7 @@
 pub(crate) mod fmt;
 
 mod error;
+mod job;
 pub mod known;
 pub mod pattern;
 pub mod tuning;
@@ -75,6 +76,7 @@ use core::{num::NonZeroU32, time::Duration};
 
 pub use self::error::{Error, Result};
 use self::fmt::Bytes;
+use self::job::Job;
 use self::known::{Known, Setting, SettingWrite, Settings};
 use self::pattern::{KnownNonce, KnownNonceReport};
 
@@ -343,18 +345,6 @@ pub const MAX_HASH_DOMAINS: usize = 8;
 const NONCE_BITS: u32 = u32::BITS;
 const CHIP_ADDR_BITS: u32 = u8::BITS;
 
-/// A job sent with version rolling, kept to check the nonces found for it.
-#[cfg(feature = "nonce-check")]
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-struct SentJob {
-    version: u32,
-    prev_block_header_hash: [u8; 32],
-    merkle_root: [u8; 32],
-    n_bits: u32,
-    n_time: u32,
-}
-
 #[derive(Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Chain<A, U, OB, OR, D> {
@@ -400,7 +390,7 @@ pub struct Chain<A, U, OB, OR, D> {
     ticket_difficulty: u32,
     /// Jobs sent, by job ID.
     #[cfg(feature = "nonce-check")]
-    jobs: [Option<SentJob>; 32],
+    jobs: [Option<Job>; 32],
     /// Nonces from each chip that do not meet the ticket mask since the last clear.
     #[cfg(feature = "nonce-check")]
     chip_hw_errors: Vec<u32, MAX_ASIC_CNT>,
@@ -678,27 +668,22 @@ impl<
 
     /// ## Count the leading zero bits of a share's hash
     ///
-    /// Rebuilds the block header of a nonce response with version rolling from the job sent with
-    /// its job ID, and double-hashes it: a nonce meets the ticket mask when its hash has at least
+    /// Rebuilds the block header of a nonce response from the job sent with its job ID, and
+    /// double-hashes it: a nonce meets the ticket mask when its hash has at least
     /// `32 + log2(ticket mask difficulty)` leading zero bits. `None` for other responses or an
     /// unknown job.
     #[cfg(feature = "nonce-check")]
     pub fn share_zero_bits(&self, resp: &ResponseType) -> Option<u32> {
         use sha2::{Digest, Sha256};
 
-        let ResponseType::JobVer(j) = resp else {
-            return None;
+        let (job_id, midstate_id, version_bits, nonce) = match resp {
+            ResponseType::Job(j) => (j.job_id, j.midstate_id, 0, j.nonce),
+            ResponseType::JobVer(j) => (j.job_id, 0, j.version_bit, j.nonce),
+            ResponseType::Reg(_) => return None,
         };
-        let job = self.jobs.get(j.job_id)?.as_ref()?;
-        let mut header = [0u8; 80];
-        header[0..4].copy_from_slice(&(job.version | j.version_bit).to_le_bytes());
-        header[4..36].copy_from_slice(&job.prev_block_header_hash);
-        header[4..36].reverse();
-        header[36..68].copy_from_slice(&job.merkle_root);
-        header[36..68].reverse();
-        header[68..72].copy_from_slice(&job.n_time.to_le_bytes());
-        header[72..76].copy_from_slice(&job.n_bits.to_le_bytes());
-        header[76..80].copy_from_slice(&j.nonce.to_le_bytes());
+        let job = self.jobs.get(job_id)?.as_ref()?;
+        let version = job.versions.get(midstate_id)? | version_bits;
+        let header = job.header(version, nonce);
         let hash = Sha256::digest(Sha256::digest(header));
         let mut zero_bits = 0;
         for b in hash.iter().rev() {
@@ -1526,7 +1511,7 @@ impl<
             chip_nonces: Vec::new(),
             ticket_difficulty: 1,
             #[cfg(feature = "nonce-check")]
-            jobs: [None; 32],
+            jobs: [const { None }; 32],
             #[cfg(feature = "nonce-check")]
             chip_hw_errors: Vec::new(),
         };
@@ -2132,8 +2117,8 @@ impl<
 
     /// ## Get the nonces from each chip that did not meet the ticket mask since the last clear
     ///
-    /// In chain order: the hardware errors found by checking each nonce of a job sent with version
-    /// rolling (see [`Chain::share_zero_bits`]).
+    /// In chain order: the hardware errors found by checking each nonce against its job (see
+    /// [`Chain::share_zero_bits`]).
     #[cfg(feature = "nonce-check")]
     pub fn chip_hw_error_counts(&self) -> &[u32] {
         &self.chip_hw_errors
@@ -2250,7 +2235,12 @@ impl<
 
     /// ## Send a Job to the chain
     ///
-    /// Return the Job ID affected for this job.
+    /// Return the Job ID affected for this job. The hashes are in display order, as block
+    /// explorers and the RPC of a node give them.
+    ///
+    /// The chips roll the version once [`Chain::enable_version_rolling`] has told them to. Until
+    /// then, and on the chips that cannot (BM1397), they hash the only `version`: see
+    /// [`Chain::send_job_versions`] to give them more.
     pub async fn send_job(
         &mut self,
         version: u32,
@@ -2259,6 +2249,53 @@ impl<
         n_bits: u32,
         n_time: u32,
     ) -> Result<u8, U::Error, OB::Error, OR::Error> {
+        self.send(Job {
+            versions: Vec::from_iter([version]),
+            prev_block_header_hash,
+            merkle_root,
+            n_bits,
+            n_time,
+        })
+        .await
+    }
+
+    /// ## Send a Job with several versions to chips that do not roll them
+    ///
+    /// As [`Chain::send_job`], for 1 to 4 `versions` of the block header: the `midstate_id` of a
+    /// [`JobResponse`](bm13xx_protocol::response::JobResponse) is the index of the one its nonce
+    /// was found for. Each small core of a BM1397 hashes one, and the four of a core hash the same
+    /// nonces: it takes four versions for all of them to do useful work.
+    ///
+    /// ### Errors
+    ///
+    /// - I/O error
+    /// - Unsupported: no version, more than 4, or several while the chips roll the version
+    ///   themselves
+    pub async fn send_job_versions(
+        &mut self,
+        versions: &[u32],
+        prev_block_header_hash: [u8; 32],
+        merkle_root: [u8; 32],
+        n_bits: u32,
+        n_time: u32,
+    ) -> Result<u8, U::Error, OB::Error, OR::Error> {
+        let rolling = self.version_rolling_mask.is_some();
+        match Vec::from_slice(versions) {
+            Ok(versions) if versions.len() == 1 || versions.len() > 1 && !rolling => {
+                self.send(Job {
+                    versions,
+                    prev_block_header_hash,
+                    merkle_root,
+                    n_bits,
+                    n_time,
+                })
+                .await
+            }
+            _ => Err(Error::Unsupported),
+        }
+    }
+
+    async fn send(&mut self, job: Job) -> Result<u8, U::Error, OB::Error, OR::Error> {
         // The job id is sent shifted left by 3 bits (by 2 on chips with 4 small cores per core).
         // With up to 8 small cores per core, the chip echoes the whole sent byte (bit 7 included,
         // seen on a stock S19 XP), so 32 job ids are usable.
@@ -2272,37 +2309,25 @@ impl<
         self.job_id = (self.job_id + 1) % job_id_cnt;
         #[cfg(feature = "nonce-check")]
         {
-            self.jobs[self.job_id as usize] = self.version_rolling_mask.map(|_| SentJob {
-                version,
-                prev_block_header_hash,
-                merkle_root,
-                n_bits,
-                n_time,
-            });
+            self.jobs[self.job_id as usize] = Some(job.clone());
         }
         if self.version_rolling_mask.is_some() {
             let cmd = Command::job_header(
                 self.job_id,
-                n_bits,
-                n_time,
-                merkle_root,
-                prev_block_header_hash,
-                version,
+                job.n_bits,
+                job.n_time,
+                job.merkle_root,
+                job.prev_block_header_hash,
+                job.versions[0],
             );
             self.write(&cmd).await?;
         } else {
-            let merkle_root_end =
-                u32::from_be_bytes(merkle_root[merkle_root.len() - 4..].try_into().unwrap());
-            let mut midstates: Vec<[u8; 32], 4> = Vec::new();
-            for _i in 0..self.asic.core_small_core_count() {
-                midstates.push([0u8; 32]).unwrap(); // TODO finish midstate computation
-            }
             let cmd = Command::job_midstate(
                 self.job_id,
-                n_bits,
-                n_time,
-                merkle_root_end,
-                midstates,
+                job.n_bits,
+                job.n_time,
+                job.merkle_root_end(),
+                job.versions.iter().map(|&v| job.midstate(v)).collect(),
                 self.asic.core_small_core_count(),
             );
             self.write(&cmd).await?;
@@ -2424,7 +2449,7 @@ mod tests {
             chip_nonces: heapless::Vec::from_slice(&[0]).unwrap(),
             ticket_difficulty: 1,
             #[cfg(feature = "nonce-check")]
-            jobs: [None; 32],
+            jobs: [const { None }; 32],
             #[cfg(feature = "nonce-check")]
             chip_hw_errors: heapless::Vec::from_slice(&[0]).unwrap(),
         }
