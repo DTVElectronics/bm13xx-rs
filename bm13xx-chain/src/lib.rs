@@ -67,6 +67,7 @@
 pub(crate) mod fmt;
 
 mod error;
+pub mod known;
 pub mod pattern;
 pub mod tuning;
 
@@ -74,6 +75,7 @@ use core::time::Duration;
 
 pub use self::error::{Error, Result};
 use self::fmt::Bytes;
+use self::known::{Known, Setting, SettingWrite, Settings};
 use self::pattern::{KnownNonce, KnownNonceReport};
 
 use bm13xx_asic::{
@@ -285,6 +287,8 @@ pub struct Chain<A, U, OB, OR, D> {
     chip_nonce_space: usize,
     /// Hash frequency of each chip.
     chip_freqs: Vec<HertzU64, MAX_ASIC_CNT>,
+    /// What is known of the settings of each chip.
+    settings: Settings,
     /// Hash frequency the chips' hash counting number is for, once version rolling has set it: at
     /// least the one asked of each chip. The PLL may end 0.3 % over it, within the number's margin.
     counting_freq: HertzU64,
@@ -341,12 +345,19 @@ impl<
 
     /// Writes a command, after what ends the previous one if its write did not.
     async fn write_now(&mut self, cmd: &[u8]) -> Result<(), U::Error, OB::Error, OR::Error> {
+        let setting = SettingWrite::of(cmd);
+        if let Some(write) = setting {
+            self.settings.write_starts(write, self.asic_addr_interval);
+        }
         // stays so if the write fails or the caller gives it up
         if core::mem::replace(&mut self.tx_broken, true) {
             self.uart.write_all(&TX_FLUSH).await.map_err(Error::Io)?;
         }
         self.uart.write_all(cmd).await.map_err(Error::Io)?;
         self.tx_broken = false;
+        if let Some(write) = setting {
+            self.settings.write_ends(write, self.asic_addr_interval);
+        }
         Ok(())
     }
 
@@ -644,6 +655,42 @@ impl<
         let cmd = Command::read_reg(reg_addr, Destination::Chip(chip_addr));
         self.write(&cmd).await?;
         self.wait_register(chip_addr, reg_addr).await
+    }
+
+    /// ## Get what is known of a setting of one asic
+    ///
+    /// It is unknown while it is written, and stays so if the write fails or is given up.
+    pub fn known_setting(&self, asic_index: usize, setting: Setting) -> Known {
+        self.settings.get(asic_index, setting)
+    }
+
+    /// ## Read back the settings of one asic
+    ///
+    /// Each one written becomes [`Known::Verified`] if the asic returns it, or else
+    /// [`Known::Unknown`], for an asic that lost its settings (a reset of its own, a drop of its
+    /// supply). Returns whether the asic holds all of them, false too if the write of one broke and
+    /// was not run again, `None` if it did not answer a read, whose setting stays as it was. Other responses
+    /// received meanwhile, nonces included, are kept for [`Chain::poll_response`].
+    pub async fn verify_settings(
+        &mut self,
+        asic_index: usize,
+    ) -> Result<Option<bool>, U::Error, OB::Error, OR::Error> {
+        let mut kept = true;
+        for setting in Setting::ALL {
+            let (Known::Assumed(value) | Known::Verified(value)) =
+                self.known_setting(asic_index, setting)
+            else {
+                kept &= !self.settings.is_lost(asic_index, setting);
+                continue;
+            };
+            let Some(read) = self.read_register(asic_index, setting.reg_addr()).await? else {
+                return Ok(None);
+            };
+            let same = setting.is_kept(value, read);
+            self.settings.read_back(asic_index, setting, same);
+            kept &= same;
+        }
+        Ok(Some(kept))
     }
 
     /// ## Ask one asic, or all, for a register, without waiting for the answer
@@ -1254,6 +1301,7 @@ impl<
             version_rolling_mask: None,
             chip_nonce_space: 0,
             chip_freqs: Vec::new(),
+            settings: Settings::new(0),
             counting_freq: HertzU64::Hz(0),
             chip_nonces: Vec::new(),
             ticket_difficulty: 1,
@@ -1304,6 +1352,7 @@ impl<
         chain.asic_cnt = asic_cnt;
         let freq = chain.asic.hash_freq();
         chain.chip_freqs = (0..asic_cnt).map(|_| freq).collect();
+        chain.settings = Settings::new(asic_cnt);
         chain.chip_nonces = (0..asic_cnt).map(|_| 0).collect();
         #[cfg(feature = "nonce-check")]
         {
@@ -1360,6 +1409,7 @@ impl<
         self.asic.reset();
         let freq = self.asic.hash_freq();
         self.chip_freqs.iter_mut().for_each(|f| *f = freq);
+        self.settings = Settings::new(self.asic_cnt);
         self.clear_chip_nonce_counts();
         self.ticket_difficulty = 1;
         self.uart.set_baudrate(RESET_BAUDRATE);
@@ -1929,6 +1979,7 @@ mod tests {
             version_rolling_mask: None,
             chip_nonce_space: 0,
             chip_freqs: heapless::Vec::from_slice(&[HertzU64::MHz(50)]).unwrap(),
+            settings: Settings::new(1),
             counting_freq: HertzU64::Hz(0),
             chip_nonces: heapless::Vec::from_slice(&[0]).unwrap(),
             ticket_difficulty: 1,
@@ -2034,6 +2085,7 @@ mod tests {
         chain.asic_addr_interval = asic_addr_interval;
         chain.domain_cnt = domain_cnt;
         chain.chip_freqs = (0..asic_cnt).map(|_| HertzU64::MHz(50)).collect();
+        chain.settings = Settings::new(asic_cnt);
         chain.chip_nonces = (0..asic_cnt).map(|_| 0).collect();
         #[cfg(feature = "nonce-check")]
         {

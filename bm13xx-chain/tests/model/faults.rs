@@ -2,6 +2,7 @@
 //! broken operation again leaves the chips as if nothing had.
 
 use super::*;
+use bm13xx_chain::known::{Known, Setting};
 use std::collections::BTreeSet;
 use std::future::{pending, Future};
 use std::pin::pin;
@@ -302,6 +303,9 @@ async fn check_broken_bring_ups<A: Asic + Clone, M: Model>(
                     broken = Some(step);
                 }
             }
+            for index in 0..COUNT {
+                assert_eq!(chain.verify_settings(index).await, Ok(Some(true)));
+            }
             if Settings::of(&board, COUNT, &registers) != expected {
                 differs += 1;
                 wrong.push((fault, at - start, broken));
@@ -373,4 +377,61 @@ async fn an_abandoned_baudrate_change_keeps_the_chips_in_reach() {
     check_abandoned_baudrate_changes(bm1370::BM1370::default, || bm1370::model::Bm1370).await;
     check_abandoned_baudrate_changes(bm1372::BM1372::default, || bm1372::model::Bm1372).await;
     check_abandoned_baudrate_changes(bm1397::BM1397::default, || bm1397::model::Bm1397).await;
+}
+
+#[tokio::test]
+async fn the_settings_of_each_chip_are_known() {
+    let (mut chain, board, line) =
+        connect_faulty(bm1370::BM1370::default(), bm1370::model::Bm1370, 3).await;
+    let known = |chain: &FaultyDriver<_, _>, index| {
+        Setting::ALL.map(|setting| chain.known_setting(index, setting))
+    };
+    assert_eq!(known(&chain, 1), [Known::Unknown; 5]);
+    for step in BRING_UP {
+        run_step(&mut chain, step).await.unwrap();
+    }
+    let register = |index, setting: Setting| board.register(index, setting.reg_addr());
+    let is_ticket_mask = |known| known == Known::Assumed(register(0, Setting::TicketMask));
+    for index in 0..3 {
+        assert!(known(&chain, index)
+            .iter()
+            .all(|k| matches!(k, Known::Assumed(_))));
+        assert!(is_ticket_mask(
+            chain.known_setting(index, Setting::TicketMask)
+        ));
+        assert_eq!(chain.verify_settings(index).await, Ok(Some(true)));
+        assert!(known(&chain, index)
+            .iter()
+            .all(|k| matches!(k, Known::Verified(_))));
+    }
+
+    // a broken write to one chip leaves only that setting of that chip in doubt
+    let targets = [200, 206, 200].map(HertzU64::MHz);
+    let step = HertzU64::MHz(6);
+    line.breaks
+        .set(Some((line.writes.get() + 1, Fault::Error(Sent::Nothing))));
+    let error = chain.set_chip_hash_freqs(&targets, step, 0).await;
+    assert_eq!(error, Err(bm13xx_chain::Error::Io(Broken)));
+    assert_eq!(chain.known_setting(1, Setting::HashPll), Known::Unknown);
+    assert!(matches!(
+        chain.known_setting(0, Setting::HashPll),
+        Known::Verified(_)
+    ));
+    assert!(matches!(
+        chain.known_setting(1, Setting::TicketMask),
+        Known::Verified(_)
+    ));
+    assert_eq!(chain.verify_settings(1).await, Ok(Some(false)));
+    chain.set_chip_hash_freqs(&targets, step, 0).await.unwrap();
+    assert_eq!(chain.verify_settings(1).await, Ok(Some(true)));
+
+    // a chip that lost a setting by itself
+    board.chips.borrow_mut().write_register(2, 0x14, 0);
+    assert_eq!(chain.verify_settings(2).await, Ok(Some(false)));
+    assert_eq!(chain.known_setting(2, Setting::TicketMask), Known::Unknown);
+    chain.set_ticket_mask(256).await.unwrap();
+    assert_eq!(chain.verify_settings(2).await, Ok(Some(true)));
+
+    chain.reset().await.unwrap();
+    assert_eq!(known(&chain, 1), [Known::Unknown; 5]);
 }
