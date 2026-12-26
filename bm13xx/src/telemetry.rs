@@ -124,7 +124,8 @@ pub struct Program {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum CoreProbe {
-    /// Clock of each core, counted against the crystal; see [`CoreAccess::hash_clock`].
+    /// Clock of each core, counted against the crystal; see
+    /// [`Engine::core_clock`](crate::Engine::core_clock).
     HashClock,
     /// One of the four process monitors: delay chains of low, standard and high threshold
     /// transistors, and of a critical path.
@@ -135,32 +136,39 @@ pub enum CoreProbe {
     Register(u8),
 }
 
+/// For how many periods of the crystal a core counts its clock and its process monitors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum CountWindow {
+    /// Always this many.
+    Fixed(u8),
+    /// Bits 28:27 of register 0x28 say how many: 4, 4, 8 or 16. The baud rate is in the same
+    /// register.
+    FastUart,
+}
+
+impl CountWindow {
+    /// The number of periods while register 0x28 holds `fast_uart`.
+    pub const fn periods(self, fast_uart: u32) -> u8 {
+        match self {
+            Self::Fixed(periods) => periods,
+            Self::FastUart => match (fast_uart >> 27) & 3 {
+                2 => 8,
+                3 => 16,
+                _ => 4,
+            },
+        }
+    }
+}
+
 /// Reading the registers inside the cores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct CoreAccess {
     /// Bits of register 0x18 that let the cores answer, 0 if they always do.
     pub gate: u32,
-    /// Crystal periods during which a core counts its clock.
-    pub count_periods: u8,
-}
-
-impl CoreAccess {
-    /// The clock of a core from the value [`CoreProbe::HashClock`] returned.
-    ///
-    /// ```
-    /// # use bm13xx::{CoreAccess, Hertz};
-    /// let access = CoreAccess { gate: 0, count_periods: 4 };
-    /// assert_eq!(access.hash_clock(0x5054, Hertz::mhz(25)), Hertz::mhz(500));
-    /// ```
-    pub const fn hash_clock(&self, value: u16, crystal: Hertz) -> Hertz {
-        let periods = if self.count_periods == 0 {
-            1
-        } else {
-            self.count_periods as u64
-        };
-        Hertz((crystal.0 as u64 * (value >> 8) as u64 / periods) as u32)
-    }
+    /// How long a core counts.
+    pub window: CountWindow,
 }
 
 /// An I2C master inside the chip, for a temperature sensor next to it.

@@ -178,11 +178,10 @@ fn core_registers() {
             }
             values
         };
-        let access = kit.chip.telemetry.cores.unwrap();
         let clocks = ask(&mut rig, None, CoreProbe::HashClock);
         assert_eq!(clocks.len(), cores as usize);
         for &value in clocks.values() {
-            assert_eq!(access.hash_clock(value, Hertz::mhz(25)), Hertz::mhz(75));
+            assert_eq!(rig.engine.core_clock(value), Some(Hertz::mhz(75)));
         }
         let mut seen = Vec::new();
         for which in 0..4 {

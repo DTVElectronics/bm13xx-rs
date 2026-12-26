@@ -480,13 +480,26 @@ impl Chip {
         500 + core + crc5(&id, 32) as u16
     }
 
+    /// Crystal periods the cores count for. Two chips choose with bits 28:27 of register 0x28.
+    fn core_window(&self) -> f64 {
+        let chosen = matches!(self.model, Model::Bm1362 | Model::Bm1366);
+        match (self.registers[0x28] >> 27) & 3 {
+            2 if chosen => 8.0,
+            3 if chosen => 16.0,
+            _ => 4.0,
+        }
+    }
+
     pub fn read_core(&self, core: u16, register: u8, argument: u8) -> u16 {
         let plain = |register: u8| {
             let exception = self.core_exceptions.get(&(core, register));
             *exception.unwrap_or(&self.cores[register as usize])
         };
         match register {
-            4 if plain(3) == 1 => ((self.clock() * 4.0 / self.crystal).round() as u16) << 8,
+            4 if plain(3) == 1 => {
+                let clocks = self.clock() * self.core_window() / self.crystal;
+                (clocks.round() as u16) << 8
+            }
             10 => {
                 let hits = self.hashes / 2f64.powi(32) / self.traits().cores as f64;
                 hits as u64 as u16

@@ -42,8 +42,8 @@ pub use pll::{PllRules, PostDivider, SettleTable};
 pub use spec::{Chip, ChipSpec, Maturity, Setting};
 pub use sweep::{Slice, SweepRules};
 pub use telemetry::{
-    CoreAccess, CoreProbe, I2cMaster, Measurement, Program, ProgramStep, Reading, Samples,
-    Telemetry,
+    CoreAccess, CoreProbe, CountWindow, I2cMaster, Measurement, Program, ProgramStep, Reading,
+    Samples, Telemetry,
 };
 pub use uart::UartClock;
 pub use units::{Hertz, Instant};

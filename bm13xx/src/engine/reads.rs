@@ -359,6 +359,29 @@ impl<const N: usize> Engine<N> {
         })
     }
 
+    /// Crystal periods during which the cores count their clock and their process monitors, at the
+    /// board's baud rate. `None` if the cores of this chip cannot be read.
+    pub fn core_count_periods(&self) -> Option<u8> {
+        let window = self.spec.telemetry.cores?.window;
+        // At the baud rate after a reset the register is left as it is, with these bits 0.
+        let board = &self.board;
+        let writes = Some(board).filter(|board| board.baud != board.reset_baud);
+        let writes = writes.and_then(|board| self.spec.uart.writes(board.baud, board.crystal));
+        let fast_uart = writes.and_then(|writes| {
+            let mut all = writes.as_slice().iter();
+            all.rfind(|&&(register, ..)| register == address::FAST_UART)
+                .map(|&(_, value, _)| value)
+        });
+        Some(window.periods(fast_uart.unwrap_or(0)))
+    }
+
+    /// The clock of a core, from the value that [`CoreProbe::HashClock`] gave.
+    pub fn core_clock(&self, value: u16) -> Option<Hertz> {
+        let periods = self.core_count_periods()?.max(1) as u64;
+        let clock = self.board.crystal.0 as u64 * (value >> 8) as u64 / periods;
+        Some(Hertz(clock as u32))
+    }
+
     /// Transfer a byte over the chip's I2C master. Answers with [`Event::I2c`], then
     /// [`Event::ReadDone`] or [`Event::ReadFailed`].
     pub fn i2c_transfer(&mut self, chip: ChipIndex, transfer: I2cTransfer) -> Result<(), Error> {

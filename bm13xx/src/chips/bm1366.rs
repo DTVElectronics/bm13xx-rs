@@ -8,7 +8,7 @@ use crate::pll::{PllRules, PostDivider, SettleTable};
 use crate::registers::{address, core_register};
 use crate::spec::*;
 use crate::sweep::{Slice, SweepRules};
-use crate::telemetry::{CoreAccess, Telemetry};
+use crate::telemetry::{CoreAccess, CountWindow, Telemetry};
 use crate::uart::UartClock;
 use crate::units::{Hertz, MS};
 
@@ -223,7 +223,7 @@ pub static SPEC: ChipSpec = ChipSpec {
         programs: &[],
         cores: Some(CoreAccess {
             gate: 0x0f0f_0000,
-            count_periods: 4,
+            window: CountWindow::FastUart,
         }),
         i2c: None,
     },
