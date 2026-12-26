@@ -1,0 +1,12 @@
+[package]
+name = "bm13xx-sim"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Virtual chain of Bitmain BM13xx mining chips with fault injection, for testing drivers"
+license = "MIT OR Apache-2.0"
+categories = ["simulation", "development-tools::testing"]
+keywords = ["bitcoin", "asic", "mining", "emulator", "bm1370"]
+
+[dependencies]
+sha2 = { version = "0.10", features = ["compress"] }

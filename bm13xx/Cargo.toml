@@ -1,0 +1,44 @@
+[package]
+name = "bm13xx"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Driver engine for chains of Bitmain BM13xx mining chips: no_std, no I/O, no async"
+license = "MIT OR Apache-2.0"
+categories = ["embedded", "hardware-support", "no-std::no-alloc"]
+keywords = ["bitcoin", "asic", "mining", "bm1370", "bm1397"]
+
+[features]
+default = ["bm1362", "bm1366", "bm1368", "bm1370", "bm1372", "bm1397"]
+## One feature per chip family.
+bm1362 = []
+bm1366 = []
+bm1368 = []
+bm1370 = []
+bm1372 = []
+bm1397 = []
+## Compute the midstates the BM1397 needs from a full header.
+midstate = ["dep:sha2"]
+## Check nonces by hashing the header (`share`), and the known-nonce test pattern (`pattern`).
+share = ["dep:sha2"]
+## Per-chip nonce statistics.
+stats = []
+## Frequency sweep and voltage-domain guard.
+tuning = []
+## Raw register writes, for bench work.
+raw = []
+defmt = ["dep:defmt"]
+log = ["dep:log"]
+
+[dependencies]
+bitfield-struct = { workspace = true }
+defmt = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+sha2 = { version = "0.10", default-features = false, features = ["compress"], optional = true }
+
+[dev-dependencies]
+bm13xx = { path = ".", features = ["midstate", "share", "stats", "tuning", "raw"] }
+bm13xx-sim = { path = "../bm13xx-sim" }
+
+[package.metadata.docs.rs]
+all-features = true
