@@ -401,20 +401,29 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         Ok(resp)
     }
 
-    /// Count a nonce response for the chip that found it. With the nonce check, a nonce that does
-    /// not meet the ticket mask counts as a hardware error of that chip instead.
-    fn count_nonce(&mut self, resp: &ResponseType) {
+    /// ## Get the asic that found the nonce of a response
+    ///
+    /// Its index in the chain. `None` for other responses, or when the nonce does not tell: on the
+    /// chips that split the nonces between them ([`Chain::split_nonce_between_chips`]), it does
+    /// once they have.
+    pub fn nonce_chip(&self, resp: &ResponseType) -> Option<usize> {
         let (nonce, version_rolling) = match resp {
             ResponseType::Job(j) => (j.nonce, false),
             ResponseType::JobVer(j) => (j.nonce, true),
-            ResponseType::Reg(_) => return,
+            ResponseType::Reg(_) => return None,
         };
-        let Some(i) = self.asic.nonce_chip_index(
+        self.asic.nonce_chip_index(
             nonce,
             version_rolling,
             self.asic_cnt,
             self.asic_addr_interval,
-        ) else {
+        )
+    }
+
+    /// Count a nonce response for the chip that found it. With the nonce check, a nonce that does
+    /// not meet the ticket mask counts as a hardware error of that chip instead.
+    fn count_nonce(&mut self, resp: &ResponseType) {
+        let Some(i) = self.nonce_chip(resp) else {
             return;
         };
         #[cfg(feature = "nonce-check")]
@@ -2097,6 +2106,34 @@ mod tests {
         assert_eq!(chain.chip_nonce_counts(), &[0, 0, 3, 0]);
         chain.clear_chip_nonce_counts();
         assert_eq!(chain.chip_nonce_counts(), &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn nonce_chip_reads_the_nonce_most_significant_byte_first() {
+        let chain = |asic_cnt| {
+            let mut chain = chain_with(BM1370::default(), MockUart(VecDeque::new(), Vec::new()));
+            chain.asic_cnt = asic_cnt;
+            chain
+        };
+        let nonce = |nonce| {
+            ResponseType::JobVer(JobVersionResponse {
+                nonce,
+                extra_zero_bits: 0,
+                job_id: 0,
+                version_bit: 0,
+                small_core_id: 0,
+            })
+        };
+        // each chip's share starts at its nonce offset
+        for asic_cnt in [2, 3, 4, 8, 65, 91] {
+            let chain = chain(asic_cnt);
+            for chip in 0..asic_cnt {
+                let offset = (0x1_0000 * chip).div_ceil(asic_cnt) as u32;
+                let value = (offset << 9).swap_bytes();
+                assert_eq!(chain.nonce_chip(&nonce(value)), Some(chip));
+            }
+        }
+        assert_eq!(chain(8).nonce_chip(&chip_id_resp()), None);
     }
 
     #[test]
