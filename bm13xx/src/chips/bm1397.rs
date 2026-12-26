@@ -85,15 +85,15 @@ const BRING_UP: &[Step] = &[
     Step::ChangeBaud {
         settle_us: 200 * MS,
     },
-    // The divider behind the PLL goes to 1 for good, so the PLL has to be slow first or right
-    // after. This is the order of the captures.
+    // The captures write these two the other way round. After a reset the PLL runs at 400 MHz with a
+    // divider of 8 behind it, so that would take the cores from 50 to 400 MHz for a moment.
+    Step::PresetFrequency,
     write(
         Target::All,
         address::PLL0_DIVIDER,
         Value::Const(0x0f0f_0f00),
         10 * MS,
     ),
-    Step::PresetFrequency,
     Step::Ramp,
 ];
 

@@ -372,11 +372,10 @@ impl Rig {
         let what = format!("{} {chip:?} at {}: {value:?}", self.kit.chip.name, self.now);
         match value {
             SettingValue::HashFrequency(f) => {
-                assert!(
-                    (self.sim.clock(i) - f.0 as f64).abs() <= 1.0,
-                    "{what}: {}",
-                    self.sim.clock(i)
-                );
+                let real = self.sim.clock(i);
+                // The BM1397 comes out of reset with another divider behind the PLL.
+                let divided = self.engine.phase() == Phase::BringingUp && real * 8.0 == f.0 as f64;
+                assert!((real - f.0 as f64).abs() <= 1.0 || divided, "{what}: {real}");
             }
             SettingValue::NonceReporting(on) => {
                 assert_eq!(register(0x18) & 0x8000_0000 != 0, on, "{what}");
@@ -430,6 +429,10 @@ impl Rig {
             .min(self.kit.chip.pll.settle.up_us) as u64;
         let mut last = vec![None; self.sim.len()];
         for change in self.sim.clock_changes() {
+            // Below the start frequency, the BM1397 is set up in one go.
+            if change.to <= 62.5e6 && self.kit.chip.name == "BM1397" {
+                continue;
+            }
             let size = (change.to - change.from).abs();
             assert!(size <= step, "{}: {change:?}", self.kit.chip.name);
             if let Some(before) = last[change.chip].replace(change.at) {
