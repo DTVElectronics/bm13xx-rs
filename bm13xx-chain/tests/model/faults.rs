@@ -206,6 +206,9 @@ macro_rules! until_done {
     }};
 }
 
+/// The core register that counts the jobs.
+const JOB_VALID_CNT: u8 = 9;
+
 /// What the chips are set to.
 #[derive(Debug, PartialEq)]
 pub struct Settings {
@@ -226,7 +229,8 @@ impl Settings {
             registers: each(registers.iter().copied().collect())
                 .map(|(i, addr)| (i, addr, chips.read_register(i, addr).unwrap()))
                 .collect(),
-            core_registers: each((0..32).collect())
+            // but the jobs received, which a job sent again adds to
+            core_registers: each((0..32).filter(|&id| id != JOB_VALID_CNT).collect())
                 .map(|(i, id)| (i, id, chips.read_core_register(i, 0, id)))
                 .collect(),
             frequencies: (0..count).map(|i| chips.core_frequency_hz(i, 0)).collect(),
@@ -335,6 +339,158 @@ broken_bring_ups! {
     bm1370_is_brought_up_whatever_breaks: bm1370::BM1370::default(), bm1370::model::Bm1370, true;
     bm1372_is_brought_up_whatever_breaks: bm1372::BM1372::default(), bm1372::model::Bm1372, true;
     bm1397_is_brought_up_whatever_breaks: bm1397::BM1397::default(), bm1397::model::Bm1397, false;
+}
+
+/// Lets the delay of a step pass, and checks that no chip moved by more than a step.
+fn pass<M: Model>(board: &Board<M>, before: &mut Vec<f64>, delay_ms: u32) {
+    let now = mhz(board);
+    for (before, now) in before.iter().zip(&now) {
+        assert!((before - now).abs() < 9.5, "{before} to {now} MHz");
+    }
+    *before = now;
+    board.run(u64::from(delay_ms) * 1_000_000);
+}
+
+/// What a miner does once the chips mine: jobs, the frequency of each chip then of the chain
+/// around the one that keeps its own, a sensor meanwhile, and the other settings. Returns the
+/// reading of the sensor.
+async fn run_operations<A: Asic + Clone, M: Model>(
+    chain: &mut FaultyDriver<A, M>,
+    board: &Board<M>,
+    rolling: bool,
+) -> Option<f32> {
+    let work = BITCOIN_BLOCKS_0_TO_2[1];
+    let mut before = mhz(board);
+    let targets = [
+        HertzU64::MHz(225),
+        HertzU64::MHz(200),
+        HertzU64::kHz(212_500),
+    ];
+    let mut ramp = ChipFreqsRamp::new(targets, HertzU64::kHz(6250), 5);
+    let mut read = SensorRead::new(1, Sensor::DieTemp);
+    let mut value = None;
+    while let Some(step) = until_done!(chain.chip_hash_freqs_step(&mut ramp)) {
+        pass(board, &mut before, step.delay_ms);
+        if value.is_none() {
+            match until_done!(chain.poll_sensor(&mut read)) {
+                SensorPoll::Wait { delay_ms } => board.run(u64::from(delay_ms) * 1_000_000),
+                SensorPoll::Done(celsius) => value = Some(celsius),
+            }
+        }
+        until_done!(chain.send_job(
+            work.version,
+            work.prev_block_header_hash,
+            work.merkle_root,
+            work.n_bits,
+            work.n_time,
+        ));
+    }
+    chain.set_chip_own_hash_freq(2, Some(HertzU64::kHz(206_250)));
+    let mut ramp = HashFreqRamp::new(HertzU64::kHz(218_750));
+    while let Some(step) = until_done!(chain.hash_freq_step(&mut ramp)) {
+        pass(board, &mut before, step.delay_ms);
+    }
+    until_done!(chain.set_ticket_mask(512));
+    if rolling {
+        until_done!(chain.enable_version_rolling(0x00ff_e000));
+    }
+    until_done!(chain.reset_chip_cores(1));
+    for index in 0..chain.asic_cnt {
+        assert_eq!(until_done!(chain.verify_settings(index)), Some(true));
+    }
+    while value.is_none() {
+        match until_done!(chain.poll_sensor(&mut read)) {
+            SensorPoll::Wait { delay_ms } => board.run(u64::from(delay_ms) * 1_000_000),
+            SensorPoll::Done(celsius) => value = Some(celsius),
+        }
+    }
+    value.flatten()
+}
+
+/// All the chips have the last job, and the driver gets its nonces.
+async fn check_nonces<A: Asic + Clone, M: Model>(chain: &mut FaultyDriver<A, M>, board: &Board<M>) {
+    board.hashes_per_ms.set(50);
+    board.chips.borrow_mut().set_easy_bits(Some(2));
+    let mut nonces = 0;
+    for step in 0..20 {
+        // the last ones only let the responses come
+        if step == 10 {
+            board.hashes_per_ms.set(0);
+        }
+        board.run(1_000_000);
+        while let Some(response) = chain.poll_response().await.unwrap() {
+            // or a late answer to a read that broke
+            nonces += u32::from(!matches!(response, ResponseType::Reg(_)));
+        }
+    }
+    let chips = board.chips.borrow();
+    let returned = (0..chain.asic_cnt).map(|index| chips.chip(index).unwrap().nonces());
+    assert!(returned.clone().all(|count| count > 0));
+    assert_eq!(nonces, returned.sum());
+}
+
+/// Breaks each command and each delay of a chain that mines in turn, runs the step it broke
+/// again, and compares the chips and the sensor with those of a chain where nothing broke.
+async fn check_broken_operations<A: Asic + Clone, M: Model>(
+    name: &str,
+    asic: fn() -> A,
+    model: fn() -> M,
+    rolling: bool,
+) {
+    const COUNT: usize = 3;
+    let running = async || {
+        let (mut chain, board, line) = connect_faulty(asic(), model(), COUNT).await;
+        for &step in &BRING_UP[..BRING_UP.len() - usize::from(!rolling)] {
+            run_step(&mut chain, step).await.unwrap();
+        }
+        board.chips.borrow_mut().set_die_temperature(1, 61.0);
+        (chain, board, line)
+    };
+    let mut wrong = vec![];
+    for fault in FAULTS {
+        let (mut chain, board, line) = running().await;
+        let start = line.count(fault);
+        let sensor = run_operations(&mut chain, &board, rolling).await;
+        let end = line.count(fault);
+        assert_eq!(mhz(&board), [218.75, 218.75, 206.25]);
+        let registers = line.registers.borrow().clone();
+        let expected = Settings::of(&board, COUNT, &registers);
+        check_nonces(&mut chain, &board).await;
+        let mut differs = 0;
+        for at in start..end {
+            let (mut chain, board, line) = running().await;
+            line.breaks.set(Some((at, fault)));
+            let read = run_operations(&mut chain, &board, rolling).await;
+            if read != sensor || Settings::of(&board, COUNT, &registers) != expected {
+                differs += 1;
+                wrong.push((fault, at - start));
+            }
+            check_nonces(&mut chain, &board).await;
+        }
+        println!(
+            "{name} {fault:?}: {differs} of {} leave other settings",
+            end - start
+        );
+    }
+    assert!(wrong.is_empty(), "{name}: {} {wrong:?}", wrong.len());
+}
+
+macro_rules! broken_operations {
+    ($($name:ident: $asic:expr, $model:expr, $rolling:expr;)*) => { $(
+        #[tokio::test]
+        async fn $name() {
+            check_broken_operations(stringify!($name), || $asic, || $model, $rolling).await;
+        }
+    )* };
+}
+
+broken_operations! {
+    bm1362_runs_whatever_breaks: bm1362::BM1362::default(), bm1362::model::Bm1362, true;
+    bm1366_runs_whatever_breaks: bm1366::BM1366::default(), bm1366::model::Bm1366, true;
+    bm1368_runs_whatever_breaks: bm1368::BM1368::default(), bm1368::model::Bm1368, true;
+    bm1370_runs_whatever_breaks: bm1370::BM1370::default(), bm1370::model::Bm1370, true;
+    bm1372_runs_whatever_breaks: bm1372::BM1372::default(), bm1372::model::Bm1372, true;
+    bm1397_runs_whatever_breaks: bm1397::BM1397::default(), bm1397::model::Bm1397, false;
 }
 
 /// Breaks each command and each delay of a baud rate change in turn. The caller does not run it
