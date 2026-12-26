@@ -24,7 +24,7 @@ pub enum Error<IO, B, R> {
     Busy(B),
     /// The gpio interface returned an error on Reset signal
     Reset(R),
-    /// The serial interface returned an error while setting baudrate
+    /// The chips answer neither at the baudrate they had nor at the one they were changing to
     SetBaudrate,
     /// The chip does not support the operation
     Unsupported,

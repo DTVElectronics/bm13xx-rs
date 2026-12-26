@@ -332,3 +332,45 @@ broken_bring_ups! {
     bm1372_is_brought_up_whatever_breaks: bm1372::BM1372::default(), bm1372::model::Bm1372, true;
     bm1397_is_brought_up_whatever_breaks: bm1397::BM1397::default(), bm1397::model::Bm1397, false;
 }
+
+/// Breaks each command and each delay of a baud rate change in turn. The caller does not run it
+/// again and goes on: whichever rate the chips are at, they still take the commands and answer.
+async fn check_abandoned_baudrate_changes<A: Asic + Clone, M: Model>(
+    asic: fn() -> A,
+    model: fn() -> M,
+) {
+    const COUNT: usize = 3;
+    for fault in FAULTS {
+        for at in 0.. {
+            let (mut chain, board, line) = connect_faulty(asic(), model(), COUNT).await;
+            chain.init(256).await.unwrap();
+            chain.change_baudrate(1_000_000).await.unwrap();
+            let start = line.count(fault);
+            line.breaks.set(Some((start + at, fault)));
+            let broken = !matches!(
+                run_or_give_up(chain.change_baudrate(3_125_000)),
+                Some(Ok(()))
+            );
+            if !broken {
+                break;
+            }
+            chain.set_hash_freq(HertzU64::MHz(200)).await.unwrap();
+            for index in 0..COUNT {
+                let hz = board.chips.borrow().core_frequency_hz(index, 0);
+                assert_eq!(hz, 200_000_000, "{fault:?} at {at}: chip {index}");
+                let id = chain.read_register(index, 0x00).await.unwrap();
+                assert_eq!(id, Some(board.register(index, 0x00)));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_abandoned_baudrate_change_keeps_the_chips_in_reach() {
+    check_abandoned_baudrate_changes(bm1362::BM1362::default, || bm1362::model::Bm1362).await;
+    check_abandoned_baudrate_changes(bm1366::BM1366::default, || bm1366::model::Bm1366).await;
+    check_abandoned_baudrate_changes(bm1368::BM1368::default, || bm1368::model::Bm1368).await;
+    check_abandoned_baudrate_changes(bm1370::BM1370::default, || bm1370::model::Bm1370).await;
+    check_abandoned_baudrate_changes(bm1372::BM1372::default, || bm1372::model::Bm1372).await;
+    check_abandoned_baudrate_changes(bm1397::BM1397::default, || bm1397::model::Bm1397).await;
+}

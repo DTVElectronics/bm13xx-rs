@@ -106,6 +106,8 @@ const RX_BUF_SIZE: usize = 256;
 /// Responses kept while waiting for a register answer, for [`Chain::poll_response`].
 const PENDING_SIZE: usize = 16;
 
+/// Rate of the chips after a reset.
+const RESET_BAUDRATE: u32 = 115_200;
 /// Enumeration stops once no ChipIdentification reply has come for this long.
 const ENUM_QUIET_MS: u32 = 100;
 /// Time to wait for the answer to a register read.
@@ -263,6 +265,11 @@ pub struct Chain<A, U, OB, OR, D> {
     uart: U,
     /// The last write did not end: the chips may have received a part of a command.
     tx_broken: bool,
+    /// Rate of the serial interface.
+    baudrate: u32,
+    /// Rate the chips are changing to, or were when the change was given up: they may be at it, or
+    /// still at `baudrate`.
+    baud_change: Option<u32>,
     rx_buf: [u8; RX_BUF_SIZE],
     rx_free_pos: usize,
     rx_dropped: usize,
@@ -301,8 +308,39 @@ impl<
         D: DelayNs,
     > Chain<A, U, OB, OR, D>
 {
-    /// Writes a command, after what ends the previous one if its write did not.
+    /// Writes a command, at the rate the chips are at.
     async fn write(&mut self, cmd: &[u8]) -> Result<(), U::Error, OB::Error, OR::Error> {
+        self.settle_baudrate().await?;
+        self.write_now(cmd).await
+    }
+
+    /// Finds the rate the chips are at after a change of the baud rate that did not end: the one
+    /// at which the last asic answers.
+    async fn settle_baudrate(&mut self) -> Result<(), U::Error, OB::Error, OR::Error> {
+        let Some(baudrate) = self.baud_change else {
+            return Ok(());
+        };
+        let chip_addr = (self.asic_cnt.saturating_sub(1) * self.asic_addr_interval) as u8;
+        let cmd = Command::read_reg(ChipIdentification::ADDR, Destination::Chip(chip_addr));
+        for rate in [self.baudrate, baudrate] {
+            self.uart.set_baudrate(rate);
+            // what the chips made of a command at another rate
+            self.tx_broken = true;
+            self.write_now(&cmd).await?;
+            let answer = self
+                .wait_register(chip_addr, ChipIdentification::ADDR)
+                .await?;
+            if answer.is_some() {
+                self.baudrate = rate;
+                self.baud_change = None;
+                return Ok(());
+            }
+        }
+        Err(Error::SetBaudrate)
+    }
+
+    /// Writes a command, after what ends the previous one if its write did not.
+    async fn write_now(&mut self, cmd: &[u8]) -> Result<(), U::Error, OB::Error, OR::Error> {
         // stays so if the write fails or the caller gives it up
         if core::mem::replace(&mut self.tx_broken, true) {
             self.uart.write_all(&TX_FLUSH).await.map_err(Error::Io)?;
@@ -322,11 +360,21 @@ impl<
         seq: &mut SequenceStep,
         next: impl FnOnce(&mut A) -> Option<CmdDelay>,
     ) -> Result<Option<u32>, U::Error, OB::Error, OR::Error> {
+        self.settle_baudrate().await?;
+        self.step_now(seq, next).await
+    }
+
+    /// [`Chain::step`], the chips being at the rate of the serial interface.
+    async fn step_now(
+        &mut self,
+        seq: &mut SequenceStep,
+        next: impl FnOnce(&mut A) -> Option<CmdDelay>,
+    ) -> Result<Option<u32>, U::Error, OB::Error, OR::Error> {
         let mut asic = self.asic.clone();
         *asic.sequence_mut() = seq.clone();
         let step = next(&mut asic);
         if let Some(step) = &step {
-            self.write(&step.cmd).await?;
+            self.write_now(&step.cmd).await?;
         }
         *seq = core::mem::take(asic.sequence_mut());
         self.asic = asic;
@@ -1193,6 +1241,8 @@ impl<
             domain_cnt: 1,
             uart,
             tx_broken: false,
+            baudrate: RESET_BAUDRATE,
+            baud_change: None,
             rx_buf: [0; RX_BUF_SIZE],
             rx_free_pos: 0,
             rx_dropped: 0,
@@ -1312,7 +1362,10 @@ impl<
         self.chip_freqs.iter_mut().for_each(|f| *f = freq);
         self.clear_chip_nonce_counts();
         self.ticket_difficulty = 1;
-        self.uart.set_baudrate(115_200);
+        self.uart.set_baudrate(RESET_BAUDRATE);
+        self.baudrate = RESET_BAUDRATE;
+        self.baud_change = None;
+        self.tx_broken = false;
         Ok(())
     }
 
@@ -1346,16 +1399,35 @@ impl<
     }
 
     /// ## Change the baudrate used by the chain to communicate
+    ///
+    /// If a write fails or the change is given up, the next operation first finds which rate the
+    /// chips are at.
+    ///
+    /// ### Errors
+    ///
+    /// - I/O error
+    /// - SetBaudrate: the chips answer at neither rate after a change that did not end
     pub async fn change_baudrate(
         &mut self,
         baudrate: u32,
     ) -> Result<(), U::Error, OB::Error, OR::Error> {
         let (domain_cnt, interval) = (self.domain_cnt, self.asic_addr_interval);
         let domain_asic_cnt = self.asic_cnt / domain_cnt;
-        self.run(|a| a.set_baudrate_next(baudrate, domain_cnt, domain_asic_cnt, interval))
-            .await?;
+        self.settle_baudrate().await?;
+        self.baud_change = Some(baudrate);
+        let mut seq = SequenceStep::None;
+        while let Some(delay_ms) = self
+            .step_now(&mut seq, |a| {
+                a.set_baudrate_next(baudrate, domain_cnt, domain_asic_cnt, interval)
+            })
+            .await?
+        {
+            self.delay.delay_ms(delay_ms).await;
+        }
         self.delay.delay_ms(50).await;
         self.uart.set_baudrate(baudrate);
+        self.baudrate = baudrate;
+        self.baud_change = None;
         self.delay.delay_ms(50).await;
         Ok(())
     }
@@ -1844,6 +1916,8 @@ mod tests {
             domain_cnt: 1,
             uart,
             tx_broken: false,
+            baudrate: RESET_BAUDRATE,
+            baud_change: None,
             rx_buf: [0; RX_BUF_SIZE],
             rx_free_pos: 0,
             rx_dropped: 0,
