@@ -57,6 +57,10 @@ enum Expect {
         foreign: bool,
         until: Instant,
     },
+    /// Chips that answer at their addresses.
+    Addresses {
+        until: Instant,
+    },
     /// PLL codes.
     Pll {
         register: u8,
@@ -190,6 +194,15 @@ impl Procedure {
         all
     }
 
+    /// A chip answered at its address. Others may take until `later`. `false` if nobody asked.
+    pub fn present(&mut self, later: Instant) -> bool {
+        let Expect::Addresses { until } = &mut self.expect else {
+            return false;
+        };
+        *until = later.max(*until);
+        true
+    }
+
     /// Forget a question whose answer may have been lost.
     pub fn ask_again(&mut self) {
         self.expect = Expect::Nothing;
@@ -219,6 +232,26 @@ impl<const N: usize> Engine<N> {
         }
         match self.work.expect {
             Expect::Nothing => {}
+            Expect::Addresses { until } => {
+                let used = &self.chips[..self.count as usize];
+                let missing = used.iter().position(|chip| !chip.is(ANSWERED));
+                if missing.is_some() && now < until {
+                    return Next::Wait(until);
+                }
+                self.work.expect = Expect::Nothing;
+                self.work.tries += 1;
+                match missing {
+                    None => {
+                        self.work.tries = 0;
+                        self.next_step();
+                    }
+                    Some(i) if self.work.tries >= TRIES => {
+                        self.fail_bring_up(BringUpError::NoAnswer(ChipIndex(i as u16)));
+                    }
+                    Some(_) => {}
+                }
+                return Next::Again;
+            }
             Expect::Count { until, .. } | Expect::Pll { until, .. } if now < until => {
                 return Next::Wait(until);
             }
@@ -267,6 +300,15 @@ impl<const N: usize> Engine<N> {
                     until,
                     stale: false,
                 };
+            } else if self.bring_up_step() == Some(&Step::CheckAddresses) {
+                if self.work.tries == 0 {
+                    for chip in &mut self.chips {
+                        chip.set(ANSWERED, false);
+                    }
+                }
+                let answers = wire_micros(11 * self.count as usize, self.baud);
+                let until = end.after(REPLY_TIMEOUT + answers);
+                self.work.expect = Expect::Addresses { until };
             } else {
                 self.work.expect = Expect::Count {
                     found: 0,
@@ -309,8 +351,13 @@ impl<const N: usize> Engine<N> {
 
     /// Whether a bring-up has come to its ramp, so that chips can be read meanwhile.
     pub(super) fn bring_up_ramps(&self) -> bool {
-        self.work.work == Work::BringUp(BringUpStage::Steps)
-            && self.spec.bring_up.get(self.work.cursor.step as usize) == Some(&Step::Ramp)
+        self.bring_up_step() == Some(&Step::Ramp)
+    }
+
+    fn bring_up_step(&self) -> Option<&'static Step> {
+        let steps = self.work.work == Work::BringUp(BringUpStage::Steps);
+        let step = self.spec.bring_up.get(self.work.cursor.step as usize);
+        step.filter(|_| steps)
     }
 
     /// Count an answer to the first ID read.
@@ -545,6 +592,14 @@ impl<const N: usize> Engine<N> {
         };
         match *step {
             Step::CountChips => once(
+                Op::Read {
+                    from: Chips::All,
+                    register: address::CHIP_ID,
+                },
+                0,
+            ),
+            // Moves on by itself when all have answered.
+            Step::CheckAddresses => Item::Do(
                 Op::Read {
                     from: Chips::All,
                     register: address::CHIP_ID,

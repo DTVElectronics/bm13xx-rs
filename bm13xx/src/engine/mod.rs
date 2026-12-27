@@ -1011,6 +1011,13 @@ impl<const N: usize> Engine<N> {
             self.chips[i].set(ANSWERED, true);
             used = true;
         }
+        if register == address::CHIP_ID
+            && let Some(i) = i
+            && self.work.present(more)
+        {
+            self.chips[i].set(ANSWERED, true);
+            used = true;
+        }
         let for_work = self.work.expects(i, register);
         let for_reads = self.reads.expects(i, register);
         let mut belief = Belief::Once;

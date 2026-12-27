@@ -89,3 +89,42 @@ fn hashrate() {
     let nonces = rig.engine.expected_nonce_rate(ChipIndex(7));
     assert!(near(nonces, 999.6e9 / 256.0 / 2f64.powi(32)));
 }
+
+/// One command gets lost on its way to all chips, and the host cannot know. Afterwards either the
+/// bring-up has failed, or there is a chip at each address and it understands the host. (It may be
+/// another one than it should: if the first address is lost, each chip takes that of the next, and
+/// the last one answers as chip 0. No reply can tell.)
+#[test]
+fn a_lost_command_leaves_no_chip_deaf() {
+    for kit in ALL {
+        for chips in [1, 3] {
+            for lost in 0..kit.running(chips).transmits {
+                let mut rig = kit.rig(chips);
+                rig.check = false;
+                rig.engine.bring_up().unwrap();
+                let up = loop {
+                    if rig.transmits == lost {
+                        rig.sim.lose_frames(1);
+                    }
+                    match rig.step(u64::MAX) {
+                        Some(Event::Running { .. }) => break true,
+                        Some(Event::BringUpFailed(_)) => break false,
+                        _ if rig.transmits > lost => rig.sim.lose_frames(0),
+                        _ => {}
+                    }
+                };
+                if !up {
+                    continue;
+                }
+                let stride = kit.chip.geometry.stride(chips).unwrap();
+                let address = |i| rig.sim.address(i as usize).unwrap_or(0) as u16;
+                for i in 0..chips {
+                    let what = format!("{} without command {lost}, chip {i}", kit.chip.name);
+                    assert!((0..chips).any(|j| address(j) == i * stride), "{what}");
+                    let baud = rig.sim.chip_baud(i as usize) / kit.baud as f64;
+                    assert!((baud - 1.0).abs() < 0.05, "{what}: {baud}");
+                }
+            }
+        }
+    }
+}

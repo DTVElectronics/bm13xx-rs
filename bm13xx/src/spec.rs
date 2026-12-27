@@ -342,6 +342,14 @@ pub enum Step {
         /// Wait after each.
         settle_us: u32,
     },
+    /// Ask all chips for their ID and fail unless there is an answer from every address, as often as
+    /// it takes to rule out a lost one.
+    ///
+    /// Nothing else notices a lost address or a lost change of the baud rate in a list that sets the
+    /// frequency with [`PresetFrequency`](Self::PresetFrequency): then the ramp has nothing to ask.
+    /// Belongs after [`AssignAddresses`](Self::AssignAddresses), best after
+    /// [`ChangeBaud`](Self::ChangeBaud).
+    CheckAddresses,
     /// Write a register.
     Write {
         /// To whom.
@@ -514,12 +522,16 @@ impl ChipSpec {
             i += 1;
         }
         assert!(
-            count_steps(self.bring_up) == 1,
+            count_steps(self.bring_up) == 1 && count_steps(self.core_restart) == 0,
             "bring-up counts the chips exactly once"
         );
         assert!(
             steps_nest_once(self.bring_up) && steps_nest_once(self.core_restart),
             "nesting"
+        );
+        assert!(
+            chain_steps_fit(self.bring_up, self.core_restart),
+            "addresses are checked after they are given, and during bring-up only"
         );
         self
     }
@@ -559,6 +571,27 @@ const fn steps_nest_once(steps: &[Step]) -> bool {
                 }
                 j += 1;
             }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether steps that only make sense for the whole chain are where they can work.
+const fn chain_steps_fit(bring_up: &[Step], core_restart: &[Step]) -> bool {
+    let (mut addressed, mut i) = (false, 0);
+    while i < bring_up.len() {
+        match bring_up[i] {
+            Step::AssignAddresses { .. } => addressed = true,
+            Step::CheckAddresses if !addressed => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    i = 0;
+    while i < core_restart.len() {
+        if matches!(core_restart[i], Step::CheckAddresses) {
+            return false;
         }
         i += 1;
     }

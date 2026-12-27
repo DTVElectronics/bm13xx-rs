@@ -85,6 +85,8 @@ const BRING_UP: &[Step] = &[
     Step::ChangeBaud {
         settle_us: 200 * MS,
     },
+    // Not in the captures. The ramp asks nobody, because the frequency before it is set.
+    Step::CheckAddresses,
     // The captures write these two the other way round. After a reset the PLL runs at 400 MHz with a
     // divider of 8 behind it, so that would take the cores from 50 to 400 MHz for a moment.
     Step::PresetFrequency,
