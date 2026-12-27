@@ -66,7 +66,18 @@ enum Stage {
     Finished,
 }
 
-/// Resets the chain, asks every chip for its ID and looks it up in a list.
+/// The answers to one question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Heard {
+    /// The first ID, and how often it came.
+    id: Option<(u16, u16)>,
+    /// Another one.
+    other: Option<u16>,
+}
+
+/// Resets the chain, asks every chip for its ID and looks it up in a list. It asks until it has heard
+/// the same twice, at most three times, because a reply can be lost, or damaged unseen by its
+/// checksum.
 ///
 /// Follows the same rules as [`Engine`](crate::Engine): poll, act, report. It reports one
 /// [`Detected`] and leaves the chain in reset; build an engine from the result.
@@ -80,8 +91,9 @@ pub struct Detector {
     frame: Frame,
     rx: [u8; 64],
     rx_len: usize,
-    found: Option<(u16, u16)>,
-    other: Option<u16>,
+    heard: Heard,
+    /// What was heard before that.
+    before: [Option<Heard>; 2],
     result: Option<Detected>,
 }
 
@@ -99,8 +111,8 @@ impl Detector {
             frame: Frame::EMPTY,
             rx: [0; 64],
             rx_len: 0,
-            found: None,
-            other: None,
+            heard: Heard::default(),
+            before: [None; 2],
             result: None,
         }
     }
@@ -131,8 +143,19 @@ impl Detector {
             return Output::WaitUntil(self.not_before);
         }
         if self.stage == Stage::Listen {
-            self.result = Some(self.judge());
-            self.stage = Stage::Assert2;
+            let heard = core::mem::take(&mut self.heard);
+            if self.before.contains(&Some(heard)) {
+                self.finish(heard);
+            } else if let [Some(first), Some(second)] = self.before {
+                // No two are the same. Believe the one in which most chips agreed.
+                let agreed = |h: &Heard| (h.other.is_none(), h.id.map_or(0, |(_, count)| count));
+                let all = [first, second, heard];
+                self.finish(all.into_iter().max_by_key(agreed).unwrap_or(heard));
+            } else {
+                self.before = [Some(heard), self.before[0]];
+                self.rx_len = 0;
+                self.stage = Stage::Ask;
+            }
         }
         self.outstanding = Some(now.after(REPORT_TIMEOUT));
         match self.stage {
@@ -209,10 +232,12 @@ impl Detector {
                     } = reply
                     {
                         let id = (value >> 16) as u16;
-                        match &mut self.found {
-                            None => self.found = Some((id, 1)),
-                            Some((first, count)) if *first == id => *count += 1,
-                            Some(_) => self.other = Some(id),
+                        match &mut self.heard.id {
+                            None => self.heard.id = Some((id, 1)),
+                            Some((first, count)) if *first == id => {
+                                *count = count.saturating_add(1);
+                            }
+                            Some(_) => self.heard.other = Some(id),
                         }
                     }
                     len
@@ -223,11 +248,16 @@ impl Detector {
         }
     }
 
-    fn judge(&self) -> Detected {
-        let Some((id, count)) = self.found else {
+    fn finish(&mut self, heard: Heard) {
+        self.result = Some(self.judge(heard));
+        self.stage = Stage::Assert2;
+    }
+
+    fn judge(&self, heard: Heard) -> Detected {
+        let Some((id, count)) = heard.id else {
             return Detected::Nothing;
         };
-        if let Some(other) = self.other {
+        if let Some(other) = heard.other {
             return Detected::Mixed(id, other);
         }
         match self.chips.iter().find(|chip| chip.spec().ids.contains(&id)) {

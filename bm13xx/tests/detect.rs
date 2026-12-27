@@ -3,7 +3,7 @@ mod common;
 use bm13xx::chips;
 use bm13xx::spec::*;
 use bm13xx::*;
-use bm13xx_sim::{Chain, Model};
+use bm13xx_sim::{Chain, Model, ReplyFault};
 use common::*;
 
 /// Run a detector on a simulated chain.
@@ -92,7 +92,7 @@ fn other_chains() {
         detect(&[Model::Bm1370, Model::Bm1370, Model::Bm1368], None),
         Detected::Mixed(0x1370, 0x1368)
     ));
-    for action in 0..5 {
+    for action in 0..6 {
         assert!(matches!(
             detect(&[Model::Bm1370], Some(action)),
             Detected::Failed
@@ -104,6 +104,28 @@ fn other_chains() {
         run_detector(OTHERS, &mut sim),
         Detected::Unknown(0x1397)
     ));
+}
+
+/// One lost or damaged reply does not make another chain of it.
+#[test]
+fn a_bad_reply_does_not_change_what_is_detected() {
+    use ReplyFault::*;
+    for kit in ALL {
+        // 0x25 is the polynomial of the checksum: it does not notice.
+        for fault in [Lose, LoseByte(3), Damage(4, 1), Damage(3, 0x25)] {
+            for chips in [1, 4] {
+                for skip in 0..chips {
+                    let mut sim = Chain::new(kit.model, chips as usize);
+                    sim.fault_reply(skip, fault);
+                    let found = detect(chips::ALL, &mut sim, None);
+                    let Detected::Chain { chip, count, .. } = found else {
+                        panic!("{}: {fault:?} gives {found:?}", kit.chip.name);
+                    };
+                    assert_eq!((chip.spec().name, count), (kit.chip.name, chips as u16));
+                }
+            }
+        }
+    }
 }
 
 fn run_detector(list: &'static [&'static dyn Chip], sim: &mut Chain) -> Detected {
