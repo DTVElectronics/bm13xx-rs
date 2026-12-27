@@ -64,7 +64,6 @@
 //! ```
 
 #![no_std]
-#![macro_use]
 pub(crate) mod fmt;
 
 mod error;
@@ -86,7 +85,6 @@ use embedded_hal::digital::OutputPin;
 use embedded_hal_async::delay::DelayNs;
 use embedded_io_async::{Read, ReadReady, Write};
 use fugit::HertzU64;
-use heapless::Vec;
 
 pub trait Baud {
     fn set_baudrate(&mut self, baudrate: u32);
@@ -336,7 +334,8 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
                 - (chain.asic.core_count().ilog2() + 1)
                 - (chain.asic.core_small_core_count().ilog2() + 1)
                 - CHIP_ADDR_BITS);
-        // TODO: try to determine domain_cnt according to known topologies
+        // The chips do not say how many voltage domains there are, and boards of the same length differ
+        // in it: see `set_domain_cnt`.
         chain.delay.delay_ms(50).await;
         if post_s19jpro {
             chain.delay.delay_ms(100).await;
@@ -630,7 +629,13 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
 
     /// ## Send a Job to the chain
     ///
-    /// Return the Job ID affected for this job.
+    /// Return the Job ID affected for this job. The job is not kept: to compute the difficulty of a
+    /// share, the caller has to remember which job had which ID.
+    ///
+    /// ### Errors
+    ///
+    /// - I/O error
+    /// - Midstates needed: version rolling is not enabled, see [`enable_version_rolling`](Self::enable_version_rolling)
     pub async fn send_job(
         &mut self,
         version: u32,
@@ -639,39 +644,25 @@ impl<A: Asic, U: Read + ReadReady + Write + Baud, OB: OutputPin, OR: OutputPin, 
         n_bits: u32,
         n_time: u32,
     ) -> Result<u8, U::Error, OB::Error, OR::Error> {
+        if self.version_rolling_mask.is_none() {
+            // The chips would need midstates, which this crate does not compute. The crate `bm13xx`
+            // does.
+            return Err(Error::MidstatesNeeded);
+        }
         self.job_id = if self.job_id == 31 {
             0
         } else {
             self.job_id + 1
         };
-        // TODO: store the job in a `heapless::HistoryBuffer` to be able to compute corrsponding share difficulty
-        if self.version_rolling_mask.is_some() {
-            let cmd = Command::job_header(
-                self.job_id,
-                n_bits,
-                n_time,
-                merkle_root,
-                prev_block_header_hash,
-                version,
-            );
-            self.uart.write_all(&cmd).await.map_err(Error::Io)?;
-        } else {
-            let merkle_root_end =
-                u32::from_be_bytes(merkle_root[merkle_root.len() - 4..].try_into().unwrap());
-            let mut midstates: Vec<[u8; 32], 4> = Vec::new();
-            for _i in 0..self.asic.core_small_core_count() {
-                midstates.push([0u8; 32]).unwrap(); // TODO finish midstate computation
-            }
-            let cmd = Command::job_midstate(
-                self.job_id,
-                n_bits,
-                n_time,
-                merkle_root_end,
-                midstates,
-                self.asic.core_small_core_count(),
-            );
-            self.uart.write_all(&cmd).await.map_err(Error::Io)?;
-        };
+        let cmd = Command::job_header(
+            self.job_id,
+            n_bits,
+            n_time,
+            merkle_root,
+            prev_block_header_hash,
+            version,
+        );
+        self.uart.write_all(&cmd).await.map_err(Error::Io)?;
         Ok(self.job_id)
     }
 }

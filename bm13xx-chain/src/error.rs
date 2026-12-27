@@ -28,6 +28,9 @@ pub enum Error<IO, B, R> {
     SetBaudrate,
     /// No matching register response arrived before the read poll budget expired
     ReadTimeout,
+    /// The chips take no full header before version rolling is enabled, and midstates are not
+    /// computed here
+    MidstatesNeeded,
 }
 
 #[rustversion::since(1.81)]
@@ -69,6 +72,7 @@ impl<IO: core::fmt::Debug, B: core::fmt::Debug, R: core::fmt::Debug> core::fmt::
             Error::Reset(gpio_err) => f.debug_tuple("Reset").field(gpio_err).finish(),
             Error::SetBaudrate => f.debug_struct("SetBaudrate").finish(),
             Error::ReadTimeout => f.debug_struct("ReadTimeout").finish(),
+            Error::MidstatesNeeded => f.debug_struct("MidstatesNeeded").finish(),
         }
     }
 }

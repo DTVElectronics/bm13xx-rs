@@ -15,7 +15,6 @@ embedded-hal = { workspace = true }
 embedded-hal-async = { workspace = true }
 embedded-io-async = { workspace = true }
 fugit = { workspace = true }
-heapless = { workspace = true }
 log = { workspace = true, optional = true }
 rustversion = { workspace = true }
 
@@ -28,7 +27,6 @@ defmt = [
     "embedded-hal-async/defmt-03",
     "embedded-io-async/defmt-03",
     "fugit/defmt",
-    "heapless/defmt",
 ]
 
 [dev-dependencies]

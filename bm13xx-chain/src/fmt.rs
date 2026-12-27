@@ -70,17 +70,6 @@ macro_rules! debug_assert_ne {
     };
 }
 
-macro_rules! todo {
-    ($($x:tt)*) => {
-        {
-            #[cfg(not(feature = "defmt"))]
-            ::core::todo!($($x)*);
-            #[cfg(feature = "defmt")]
-            ::defmt::todo!($($x)*);
-        }
-    };
-}
-
 macro_rules! unreachable {
     ($($x:tt)*) => {
         {

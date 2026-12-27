@@ -95,9 +95,9 @@ mod tokio_adapter {
         type Error = std::io::Error;
     }
 
-    impl<T: tokio::io::AsyncRead + Unpin + ?Sized> embedded_io_async::ReadReady for FromTokio<T> {
+    impl<T: tokio_serial::SerialPort> embedded_io_async::ReadReady for FromTokio<T> {
         fn read_ready(&mut self) -> Result<bool, Self::Error> {
-            Ok(true) // TODO: fix this
+            Ok(self.inner.bytes_to_read()? > 0)
         }
     }
 

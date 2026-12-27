@@ -53,3 +53,15 @@ async fn set_hash_freq_chip_addresses_one_chip() {
     assert_eq!((cmds[0], cmds[1]), (div.cmd, par.cmd));
     assert_eq!(asic.hash_freq(), HertzU64::MHz(50));
 }
+
+/// Without version rolling the chips would have to be given midstates. Zeros in their place, as this
+/// crate once sent them, let the chips hash something that is no job.
+#[tokio::test]
+async fn a_job_without_version_rolling_is_refused() {
+    use bm13xx_chain::Error;
+
+    let (mut chain, uart, _) = enumerate(BM1370::default(), BM1370_CHIP_ID, 2).await;
+    let job = chain.send_job(0x2000_0000, [1; 32], [2; 32], 0x1702_4ce1, 1_700_000_000);
+    assert!(matches!(job.await, Err(Error::MidstatesNeeded)));
+    assert!(uart.take_tx().is_empty());
+}
