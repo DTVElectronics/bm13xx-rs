@@ -92,7 +92,9 @@ pub enum BringUpError {
 pub enum SilentReason {
     /// It does not answer.
     NoAnswer,
-    /// It reports a frequency the board does not allow, or a PLL that is off.
+    /// It reports a frequency the board does not allow, or a PLL that is off, or there is no frequency
+    /// within a step on the way to the one wanted. The last can happen far above what any known
+    /// board runs at: from 833 MHz on with the BM1397, from 979 MHz on with the others.
     Frequency,
 }
 
