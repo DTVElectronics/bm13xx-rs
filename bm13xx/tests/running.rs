@@ -413,6 +413,30 @@ fn a_reused_slot_names_both_jobs() {
 
 /// Work is asked for before it runs out, and right after bring-up.
 #[test]
+fn a_job_is_unsent_until_its_last_byte_is_out() {
+    let mut rig = BM1370.running(2);
+    assert_eq!(rig.engine.unsent_job(), None);
+    let first = rig.engine.send_job(&job(1)).unwrap().token;
+    assert_eq!(rig.engine.unsent_job(), Some(first));
+    // Another one takes its place.
+    let second = rig.engine.send_job(&job(2)).unwrap();
+    assert_eq!(second.replaced, Some(first));
+    assert_eq!(rig.engine.unsent_job(), Some(second.token));
+    let now = rig.at();
+    while !matches!(rig.engine.poll_output(now), Output::Transmit(_)) {}
+    assert_eq!(rig.engine.unsent_job(), Some(second.token), "on its way");
+    rig.engine.action_done(now);
+    assert_eq!(rig.engine.unsent_job(), None);
+    // One that could not be sent is dropped, not unsent.
+    let third = rig.engine.send_job(&job(3)).unwrap().token;
+    while !matches!(rig.engine.poll_output(now), Output::Transmit(_)) {}
+    rig.engine.action_failed(now);
+    assert_eq!(rig.engine.unsent_job(), None);
+    let dropped = Event::JobDropped(third);
+    rig.until(|event| (*event == dropped).then_some(()));
+}
+
+#[test]
 fn work_is_wanted_in_time() {
     for kit in ALL {
         let mut rig = kit.running(2);

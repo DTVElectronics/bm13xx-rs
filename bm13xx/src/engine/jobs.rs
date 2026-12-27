@@ -105,6 +105,21 @@ impl<const N: usize> Engine<N> {
         })
     }
 
+    /// The job that is not with the chips yet: it waits for its turn, or is being sent.
+    pub fn unsent_job(&self) -> Option<JobToken> {
+        let waiting = token(self.jobs.pending);
+        waiting.or_else(|| {
+            let sending = self.outstanding.is_some_and(|it| it.op == Op::Job);
+            token(self.jobs.slots[self.last_slot()][0]).filter(|_| sending)
+        })
+    }
+
+    /// The slot of the job sent last.
+    fn last_slot(&self) -> usize {
+        let slots = self.spec.jobs.slots;
+        ((self.jobs.next_slot + slots - 1) % slots) as usize
+    }
+
     pub(super) fn job_next(&mut self, now: Instant) -> Next {
         if self.jobs.pending != 0 {
             return Next::Do(Op::Job, 0);
@@ -147,8 +162,7 @@ impl<const N: usize> Engine<N> {
     }
 
     pub(super) fn job_failed(&mut self) {
-        let slot = (self.jobs.next_slot + self.spec.jobs.slots - 1) % self.spec.jobs.slots;
-        if let Some(token) = token(self.jobs.slots[slot as usize][0]) {
+        if let Some(token) = token(self.jobs.slots[self.last_slot()][0]) {
             self.events.push(Event::JobDropped(token));
         }
         // The caller has to send another one.
