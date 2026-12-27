@@ -2,7 +2,7 @@
 
 use crate::pll::PllRules;
 use crate::sweep::SweepRules;
-use crate::telemetry::Telemetry;
+use crate::telemetry::{ProgramStep, Telemetry};
 use crate::uart::UartClock;
 use crate::units::Hertz;
 
@@ -489,8 +489,18 @@ impl ChipSpec {
             self.pll.feedback.0 < self.pll.feedback.1,
             "feedback divider limits"
         );
+        assert!(
+            self.pll.feedback.1 <= 0xfff,
+            "the feedback divider has 12 bits"
+        );
         assert!(self.pll.vco.0.0 < self.pll.vco.1.0, "oscillator limits");
         assert!(self.pll.max_step.0 > 0, "frequency step");
+        if let Some(rolling) = &self.rolling {
+            assert!(
+                rolling.mask != 0 && rolling.mask & !0x1fff_e000 == 0,
+                "version bits the register has room for"
+            );
+        }
         let jobs = &self.jobs;
         assert!(
             jobs.slots.is_power_of_two() && jobs.slots <= 32,
@@ -529,6 +539,14 @@ impl ChipSpec {
             steps_nest_once(self.bring_up) && steps_nest_once(self.core_restart),
             "nesting"
         );
+        let mut i = 0;
+        while i < self.telemetry.programs.len() {
+            assert!(
+                samples_fit(self.telemetry.programs[i].steps),
+                "a sample has 1 to 32 bits"
+            );
+            i += 1;
+        }
         assert!(
             chain_steps_fit(self.bring_up, self.core_restart),
             "addresses are checked after they are given, and during bring-up only"
@@ -571,6 +589,24 @@ const fn steps_nest_once(steps: &[Step]) -> bool {
                 }
                 j += 1;
             }
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn samples_fit(steps: &[ProgramStep]) -> bool {
+    let mut i = 0;
+    while i < steps.len() {
+        let ok = match steps[i] {
+            ProgramStep::Sample { shift, bits, .. } => {
+                bits > 0 && shift < 32 && shift as u32 + bits as u32 <= 32
+            }
+            ProgramStep::Repeat { steps, .. } => samples_fit(steps),
+            ProgramStep::Write { .. } => true,
+        };
+        if !ok {
+            return false;
         }
         i += 1;
     }
