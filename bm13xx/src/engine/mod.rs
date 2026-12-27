@@ -446,7 +446,8 @@ impl<const N: usize> Engine<N> {
     /// their voltage limit (register 0x4c: 110 instead of 208 a minute, all chips together).
     ///
     /// Setting [`SettingValue::HashCountingNumber`] replaces the computed number until
-    /// [`compute_hash_counting_number`](Self::compute_hash_counting_number).
+    /// [`compute_hash_counting_number`](Self::compute_hash_counting_number). On a long chain or at a
+    /// high clock the chips get less than that, so that none repeats the work of the next one.
     pub fn set_default(&mut self, value: SettingValue) -> Result<(), Error> {
         match value {
             SettingValue::HashFrequency(f) => self.defaults.pll = self.solve_within_limits(f)?,
@@ -1212,11 +1213,9 @@ impl<const N: usize> Engine<N> {
     }
 
     fn hash_counting_for(&self, fastest: Hertz) -> Option<u32> {
-        let computed = self
-            .spec
+        self.spec
             .sweep
-            .hash_counting_number(self.sweep_input(fastest))?;
-        Some(self.defaults.hash_counting.unwrap_or(computed))
+            .hash_counting_number(self.sweep_input(fastest), self.defaults.hash_counting)
     }
 
     fn sweep_input(&self, fastest: Hertz) -> SweepInput {

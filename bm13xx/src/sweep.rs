@@ -62,9 +62,14 @@ pub(crate) struct SweepInput {
 }
 
 impl SweepRules {
-    /// The hash counting number for the fastest chip of the chain. `None` if the chip has none, or
-    /// if it would be 0 or too large for the register.
-    pub(crate) fn hash_counting_number(&self, input: SweepInput) -> Option<u32> {
+    /// The hash counting number for the fastest chip of the chain: the usual one or, as far as the
+    /// chip's own nonces allow, the `wanted` one. `None` if the chip has none, or if it would be 0
+    /// or too large for the register.
+    pub(crate) fn hash_counting_number(
+        &self,
+        input: SweepInput,
+        wanted: Option<u32>,
+    ) -> Option<u32> {
         let Self::HashCounting {
             slice,
             core_slots,
@@ -88,12 +93,15 @@ impl SweepRules {
         };
         let full = nonces / core_slots as u64 * input.crystal.0 as u64 / input.fastest.0 as u64;
         let units = full * percent as u64 / 200 * trim as u64 / 100;
-        // On a long chain the smallest number can be more than a chip's own nonces take. Then the
-        // chip would repeat the work of the next one. A unit is two cycles of the crystal.
+        // A unit is two cycles of the crystal.
         let own = (full / 2).saturating_sub(overrun as u64);
+        // On a long chain the smallest number can be more than a chip's own nonces take.
         let units = units
             .saturating_sub(subtract as u64)
             .max(own.min(min as u64));
+        // Somebody may want another number, but never one that makes a chip repeat the work of the
+        // next one.
+        let units = wanted.map_or(units, |wanted| own.min(wanted as u64));
         u32::try_from(units).ok().filter(|&units| units > 0)
     }
 
@@ -133,14 +141,18 @@ mod tests {
         }
     }
 
+    const fn input(chips: u16, stride: u16, mhz: u32) -> SweepInput {
+        SweepInput {
+            fastest: Hertz::mhz(mhz),
+            crystal: Hertz::mhz(25),
+            chips,
+            stride,
+        }
+    }
+
     fn hcn(rules: SweepRules, chips: u16, stride: u16, mhz: u32) -> u32 {
         rules
-            .hash_counting_number(SweepInput {
-                fastest: Hertz::mhz(mhz),
-                crystal: Hertz::mhz(25),
-                chips,
-                stride,
-            })
+            .hash_counting_number(input(chips, stride, mhz), None)
             .unwrap()
     }
 
@@ -198,6 +210,22 @@ mod tests {
         }
     }
 
+    /// A number somebody sets is taken as it is, up to the end of the chip's own nonces.
+    #[test]
+    fn wanted_number_stays_within_the_chips_own_nonces() {
+        let number = |chips, mhz, wanted| {
+            share(128)
+                .hash_counting_number(input(chips, 1, mhz), Some(wanted))
+                .unwrap()
+        };
+        for chips in [4, 8, 80, 91] {
+            assert_eq!(number(chips, 625, 0x1a44), 0x1a44, "{chips} chips");
+        }
+        assert_eq!(number(256, 300, 0x1000), 0x1000);
+        // 2^32 / 256 chips / 128 cores * 25 MHz / 625 MHz / 2 - 94
+        assert_eq!(number(256, 625, 0x1a44), 2621 - 94);
+    }
+
     #[test]
     fn no_number_without_a_clock_or_a_chip() {
         let mut input = SweepInput {
@@ -206,12 +234,12 @@ mod tests {
             chips: 1,
             stride: 1,
         };
-        assert_eq!(share(128).hash_counting_number(input), None);
+        assert_eq!(share(128).hash_counting_number(input, None), None);
         input = SweepInput {
             fastest: Hertz::mhz(1),
             chips: 0,
             ..input
         };
-        assert_eq!(share(128).hash_counting_number(input), None);
+        assert_eq!(share(128).hash_counting_number(input, None), None);
     }
 }
