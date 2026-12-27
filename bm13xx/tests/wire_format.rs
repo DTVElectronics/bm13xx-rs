@@ -4,10 +4,10 @@
 //! Where the older crate differs on purpose:
 //! - it takes the previous block hash with all 32 bytes reversed;
 //! - it returns 5 bits of the job number and drops the sixth, which the BM1372 uses;
-//! - it guesses the chip from a formula that ignores the chips' addresses. That is not compared;
-//!   here the engine does it, see the test `nonces_are_credited_to_the_right_chip`.
+//! - it takes for granted that the chips have equal shares of the nonces, whichever chip it is.
 
 use bm13xx::protocol::*;
+use bm13xx::spec::{ChainCx, NonceLayout};
 use bm13xx_protocol::command::{Command as OldCommand, Destination as OldDestination};
 use bm13xx_protocol::response::{Response as OldResponse, ResponseType};
 use deku::prelude::*;
@@ -181,6 +181,36 @@ fn header_jobs() {
                 crc: crc16(&old[2..86]),
             }
         );
+    }
+}
+
+/// Both name the same chip for a nonce, if the chips have equal shares.
+#[test]
+fn chip_of_a_nonce() {
+    let mut random = Random(4);
+    for _ in 0..10_000 {
+        let mut frame: [u8; 11] = random.bytes();
+        frame[..2].copy_from_slice(&[0xaa, 0x55]);
+        let crc = (0..32).find(|crc| {
+            frame[10] = 0x80 | crc;
+            crc5(&frame[2..]) == 0
+        });
+        crc.expect("one of them is right");
+        let chips = 1 + random.next() as u16 % 256;
+        let Parsed::Frame {
+            reply: Reply::Nonce(nonce),
+            ..
+        } = parse(&frame, ReplyLength::Long)
+        else {
+            panic!("a nonce");
+        };
+        let cx = ChainCx { chips, stride: 1 };
+        let ours = NonceLayout::EqualShare.decode(nonce.as_searched(), 128, &cx);
+        let old = OldResponse::parse_version(&frame, 16, chips as usize);
+        let ResponseType::JobVer(old) = old.unwrap() else {
+            panic!("a nonce");
+        };
+        assert_eq!(ours.chip, Some(old.chip_addr as u16));
     }
 }
 

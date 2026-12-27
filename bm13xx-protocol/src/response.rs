@@ -26,6 +26,8 @@ pub struct JobVersionResponse {
     pub nonce: u32,
     pub unknown: u8,
     pub job_id: usize,
+    /// Place of the chip in the chain, 0 next to the host. Only right for chips that have been given
+    /// equal shares of the nonces through their nonce offsets, as the BM1368 and the BM1370 are.
     pub chip_addr: usize,
     pub small_core_id: usize,
     pub version_bit: u32,
@@ -245,8 +247,10 @@ impl Response {
             let small_core_bits = small_core_mask.count_ones();
             let chunk = ((data[6] as u16) << 8) | data[7] as u16;
             let nonce = u32::from_le_bytes(data[2..6].try_into().unwrap());
-            // TODO: https://github.com/GPTechinno/bm13xx-rs/blob/4973f1bea844823c9f00f9083ea25487e5151506/bm1370/src/lib.rs#L145-L151
-            let chip_addr = (((nonce >> (32 - 7 - 16)) & 0b1111_1111_1111_1111) as usize
+            // The chip counts through the nonces with the first byte on the wire on top: core in bits
+            // 31:25, share of the chip in bits 24:9.
+            let searched = nonce.swap_bytes();
+            let chip_addr = (((searched >> (32 - 7 - 16)) & 0b1111_1111_1111_1111) as usize
                 * chain_asic_num)
                 >> 16;
             return Ok(ResponseType::JobVer(JobVersionResponse {
