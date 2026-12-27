@@ -33,7 +33,7 @@ use event::{Queue, register_of};
 use jobs::JobLane;
 use link::LinkCheck;
 use procedure::{Procedure, Work};
-use reads::ReadLane;
+use reads::{Belief, ReadLane};
 use state::{ANSWERED, ChainValues, ChipState, REPORT_SILENT, REPORTING, SILENT, State};
 
 /// Level of the chips' reset pin.
@@ -163,6 +163,9 @@ const RESET_RETRY: u32 = 100 * MS;
 const REPLY_TIMEOUT: u32 = 30 * MS;
 /// How often to ask before giving up.
 const TRIES: u8 = 3;
+/// How often a chip may say something new before it counts as one that does not answer. The checksum
+/// of a reply has only five bits, so what contradicts the engine is believed when it comes twice.
+const DOUBTS: u8 = 5;
 /// How long both reply lengths are accepted after version rolling is switched on.
 const SWITCH_WINDOW: u32 = 200 * MS;
 
@@ -1006,24 +1009,26 @@ impl<const N: usize> Engine<N> {
         }
         let for_work = self.work.expects(i, register);
         let for_reads = self.reads.expects(i, register);
+        let mut belief = Belief::Once;
         if for_reads
             && let Some(i) = i
-            && self.contradicts(i, register, value)
-            && !self.reads.believes(value)
+            && let Some(compare) = self.surprises(i, register, value)
         {
-            return true;
+            belief = self.reads.believes(value & compare);
         }
         let mut mismatch = false;
         if let Some(i) = i
-            && (for_work || for_reads)
+            && (for_work || (for_reads && belief != Belief::AskAgain))
         {
-            mismatch = self.learn(i, register, value);
+            mismatch = self.learn(i, register, value, belief == Belief::Twice);
         }
         if for_work && let Some(i) = i {
             self.work_value(now, i);
             used = true;
         }
-        if for_reads {
+        if for_reads && belief == Belief::AskAgain {
+            used = true;
+        } else if for_reads {
             self.read_value(now, i, register, value, mismatch);
             used = true;
         }
@@ -1088,18 +1093,22 @@ impl<const N: usize> Engine<N> {
         }
     }
 
-    /// Whether this is not what the chip was given, as far as that is known.
-    fn contradicts(&self, i: usize, register: u8, value: u32) -> bool {
+    /// Whether this is another value than the last one written or reported. Returns the bits that
+    /// belong to the setting.
+    fn surprises(&self, i: usize, register: u8, value: u32) -> Option<u32> {
         let place = Place::Register(register);
-        let rule = self.spec.settings.iter().find(|r| r.place == place);
-        rule.is_some_and(|rule| {
-            self.chips[i].state(rule.setting) != State::Unknown
-                && (self.known_raw(i, rule.setting) ^ value) & rule.compare != 0
-        })
+        let rule = self.spec.settings.iter().find(|r| r.place == place)?;
+        let same = (self.known_raw(i, rule.setting) ^ value) & rule.compare == 0;
+        (!same).then_some(rule.compare)
     }
 
-    /// A chip said what a register holds. Returns whether that contradicts what was known.
-    fn learn(&mut self, i: usize, register: u8, value: u32) -> bool {
+    /// A chip said what a register holds; `twice` if it did so before. Returns whether that
+    /// contradicts what was known.
+    ///
+    /// The value of before is confirmed by one answer. Another one that came only once leaves the
+    /// setting unknown: damage can go unseen by the checksum, and a ramp that begins at the wrong
+    /// clock makes a chip jump. A clock is kept, and believed when it comes again.
+    fn learn(&mut self, i: usize, register: u8, value: u32, twice: bool) -> bool {
         let Some(rule) = self
             .spec
             .settings
@@ -1117,7 +1126,10 @@ impl<const N: usize> Engine<N> {
             self.chips[i].set_state(setting, State::Verified);
             return false;
         }
-        let state = if self.store(i, setting, value) {
+        let believed = twice || same;
+        let stored =
+            (believed || setting == Setting::HashFrequency) && self.store(i, setting, value);
+        let state = if believed && stored {
             State::Verified
         } else {
             State::Unknown

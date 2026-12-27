@@ -53,6 +53,8 @@ enum Expect {
     /// Chips that answer the first ID read.
     Count {
         found: u16,
+        /// One of them was of another kind.
+        foreign: bool,
         until: Instant,
     },
     /// PLL codes.
@@ -69,9 +71,18 @@ pub(super) struct Procedure {
     cursor: Cursor,
     pub hold_until: Instant,
     expect: Expect,
+    /// Questions to a chip, or ID reads, in a row that did not get what they asked for.
     pub tries: u8,
+    /// Answers in a row that said something new, see [`DOUBTS`].
+    pub doubts: u8,
+    /// How often all chips have been asked for their clocks.
+    pub rounds: u8,
+    /// Clocks still to be reported.
+    left: u16,
     /// Most chips that answered one ID read.
     counted: u16,
+    /// The last ID that is not this chip's, 0 if there was none.
+    foreign: u16,
     /// Chips are moving; the wait of this round has not begun.
     pub round_open: bool,
     pub round_settle: u32,
@@ -101,7 +112,11 @@ impl Procedure {
         hold_until: Instant::from_micros(0),
         expect: Expect::Nothing,
         tries: 0,
+        doubts: 0,
+        rounds: 0,
+        left: 0,
         counted: 0,
+        foreign: 0,
         round_open: false,
         round_settle: 0,
         round_base: Instant::from_micros(0),
@@ -116,7 +131,13 @@ impl Procedure {
     pub fn start(&mut self, work: Work) {
         self.work = work;
         self.cursor = Cursor::default();
+        self.forget_tries();
+    }
+
+    pub fn forget_tries(&mut self) {
         self.tries = 0;
+        self.doubts = 0;
+        self.rounds = 0;
     }
 
     pub fn start_restart(&mut self, chips: Chips) {
@@ -154,24 +175,25 @@ impl Procedure {
         }
     }
 
-    pub fn answered(&mut self, more_until: Option<Instant>) {
-        match (&mut self.expect, more_until) {
-            (
-                Expect::Pll {
-                    from: Chips::All,
-                    until,
-                    ..
-                },
-                Some(later),
-            ) => *until = later.max(*until),
-            _ => self.expect = Expect::Nothing,
+    /// A clock was reported. More answers may follow if all chips were asked. Returns whether they
+    /// were.
+    pub fn answered(&mut self, now: Instant) -> bool {
+        let Expect::Pll { from, until, .. } = &mut self.expect else {
+            return false;
+        };
+        let all = *from == Chips::All;
+        *until = now.after(REPLY_TIMEOUT).max(*until);
+        self.left = self.left.saturating_sub(1);
+        if self.left == 0 {
+            self.expect = Expect::Nothing;
         }
+        all
     }
 
     /// Forget a question whose answer may have been lost.
     pub fn ask_again(&mut self) {
         self.expect = Expect::Nothing;
-        self.tries = 0;
+        self.forget_tries();
     }
 }
 
@@ -200,14 +222,14 @@ impl<const N: usize> Engine<N> {
             Expect::Count { until, .. } | Expect::Pll { until, .. } if now < until => {
                 return Next::Wait(until);
             }
-            Expect::Count { found, .. } => {
+            Expect::Count { found, foreign, .. } => {
                 self.work.expect = Expect::Nothing;
-                self.chips_counted(found);
+                self.chips_counted(found, foreign);
                 return Next::Again;
             }
-            Expect::Pll { .. } => {
+            Expect::Pll { from, .. } => {
                 self.work.expect = Expect::Nothing;
-                self.work.tries += 1;
+                self.work.tries += (from != Chips::All) as u8;
             }
         }
         if now < self.work.hold_until {
@@ -234,7 +256,10 @@ impl<const N: usize> Engine<N> {
         if let Op::Read { from, register } = op {
             if register == self.spec.pll.register {
                 let answers = self.range(from).len();
+                let speaks = |&i: &usize| !self.chips[i].is(SILENT);
+                self.work.left = self.range(from).filter(speaks).count() as u16;
                 let patience = REPLY_TIMEOUT + wire_micros(11 * answers, self.baud);
+                self.work.rounds += (from == Chips::All) as u8;
                 let until = end.after(patience);
                 self.work.expect = Expect::Pll {
                     register,
@@ -243,8 +268,11 @@ impl<const N: usize> Engine<N> {
                     stale: false,
                 };
             } else {
-                let until = end.after(COUNT_QUIET);
-                self.work.expect = Expect::Count { found: 0, until };
+                self.work.expect = Expect::Count {
+                    found: 0,
+                    foreign: false,
+                    until: end.after(COUNT_QUIET),
+                };
             }
             return;
         }
@@ -287,31 +315,47 @@ impl<const N: usize> Engine<N> {
 
     /// Count an answer to the first ID read.
     pub(super) fn count_reply(&mut self, now: Instant, register: u8, value: u32) -> bool {
-        let Expect::Count { found, until } = &mut self.work.expect else {
+        let Expect::Count {
+            found,
+            foreign,
+            until,
+        } = &mut self.work.expect
+        else {
             return false;
         };
         if register != address::CHIP_ID {
             return false;
         }
+        *until = now.after(COUNT_QUIET);
         let id = (value >> 16) as u16;
         if self.spec.ids.contains(&id) {
-            *found += 1;
-            *until = now.after(COUNT_QUIET);
+            *found = found.saturating_add(1);
         } else {
-            self.fail_bring_up(BringUpError::WrongChip(id));
+            // Damage can go unseen by the checksum. A chip of another kind says it again.
+            *foreign = true;
+            if core::mem::replace(&mut self.work.foreign, id) == id {
+                self.fail_bring_up(BringUpError::WrongChip(id));
+            }
         }
         true
     }
 
-    fn chips_counted(&mut self, found: u16) {
+    fn chips_counted(&mut self, found: u16, foreign: bool) {
         let expected = self.board.chips;
-        let found = found.max(self.work.counted);
-        if found < expected && self.work.tries + 1 < TRIES {
-            // An answer may have been lost. Ask again, and believe the best count.
+        let clean = found == expected && !foreign;
+        if !clean && self.work.tries + 1 < TRIES {
+            // Answers may have been lost or damaged. Ask again, and believe the best count.
             self.work.tries += 1;
-            self.work.counted = found;
+            if found <= expected {
+                self.work.counted = found.max(self.work.counted);
+            }
             return;
         }
+        if foreign {
+            self.fail_bring_up(BringUpError::WrongChip(self.work.foreign));
+            return;
+        }
+        let found = found.max(self.work.counted);
         self.work.tries = 0;
         let fewer = self.board.count == crate::board::CountPolicy::AcceptFewer;
         if found == expected || (fewer && found > 0 && found < expected) {

@@ -174,8 +174,21 @@ pub(super) struct ReadLane {
     answers: u16,
     /// A register value to be put back or built upon.
     kept: u32,
-    /// A value nobody expected, which is asked for a second time.
-    doubt: Option<u32>,
+    /// The last value nobody expected, which is asked for a second time.
+    doubt: u32,
+    /// How many of them came in a row, see [`DOUBTS`].
+    doubts: u8,
+}
+
+/// What to make of a value nobody expected.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Belief {
+    /// The question is asked again.
+    AskAgain,
+    /// It is passed on, but came only once.
+    Once,
+    /// It came twice.
+    Twice,
 }
 
 /// What a task needs next.
@@ -203,7 +216,8 @@ impl ReadLane {
         tries: 0,
         answers: 0,
         kept: 0,
-        doubt: None,
+        doubt: 0,
+        doubts: 0,
     };
 
     pub fn expects(&self, chip: Option<usize>, register: u8) -> bool {
@@ -227,7 +241,7 @@ impl ReadLane {
 
     /// Whether to believe a value that contradicts what is known. The checksum of a reply has only
     /// five bits, so one chip has to say it twice. Otherwise the question is asked again.
-    pub fn believes(&mut self, value: u32) -> bool {
+    pub fn believes(&mut self, value: u32) -> Belief {
         let to_all = matches!(
             self.task,
             Task::Register {
@@ -235,12 +249,21 @@ impl ReadLane {
                 ..
             }
         );
-        if to_all || self.doubt.take() == Some(value) {
-            return true;
+        if to_all {
+            return Belief::Once;
         }
-        self.doubt = Some(value);
+        if self.doubts > 0 && self.doubt == value {
+            self.doubts = 0;
+            return Belief::Twice;
+        }
+        self.doubt = value;
+        self.doubts += 1;
+        if self.doubts >= DOUBTS {
+            self.doubts = 0;
+            self.tries = TRIES;
+        }
         self.expect = None;
-        false
+        Belief::AskAgain
     }
 
     /// Drop everything. Returns whether something was going on.

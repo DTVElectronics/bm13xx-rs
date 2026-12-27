@@ -171,10 +171,11 @@ fn one_disturbance(rig: &mut Rig, dice: &mut Dice) {
             });
         }
         11 => {
-            let fault = match dice.roll(4) {
+            let fault = match dice.roll(5) {
                 0 => ReplyFault::Lose,
                 1 => ReplyFault::LoseByte(dice.roll(9) as usize),
                 2 => ReplyFault::Damage(dice.roll(9) as usize, 1 << dice.roll(8)),
+                3 => ReplyFault::Damage(2 + dice.roll(6) as usize, UNSEEN[dice.roll(3) as usize]),
                 _ => ReplyFault::Insert(dice.roll(9) as usize, dice.roll(256) as u8),
             };
             rig.sim.fault_reply(dice.roll(3) as u32, fault);
@@ -241,6 +242,79 @@ fn a_lost_answer_does_not_fail_the_bring_up() {
     }
     rig.bring_up();
     assert_eq!(rig.engine.chip_count(), 4);
+}
+
+/// Bits that the checksum of a reply does not notice when they flip together: its polynomial, and
+/// the same shifted.
+const UNSEEN: [u8; 3] = [0x25, 0x4a, 0x94];
+
+/// The checksum has five bits, so some damage goes unseen. One such reply must not make a good
+/// chain a wrong one.
+#[test]
+fn a_damaged_id_does_not_fail_the_bring_up() {
+    for kit in ALL {
+        for (chip, byte) in [(0, 2), (3, 2), (3, 3), (3, 7)] {
+            for bits in UNSEEN {
+                let mut rig = kit.rig(4);
+                rig.sim.fault_reply(chip, ReplyFault::Damage(byte, bits));
+                rig.bring_up();
+                assert_eq!(rig.engine.chip_count(), 4);
+                rig.assert_as_wanted();
+            }
+        }
+    }
+}
+
+/// A chip whose clock is not known is asked for it. If its reply is damaged unseen, the next step
+/// would start from a clock the chip does not have.
+#[test]
+fn a_damaged_clock_is_not_believed() {
+    for kit in ALL {
+        for byte in 2..6 {
+            for bits in UNSEEN {
+                // During bring-up.
+                let mut rig = kit.rig(3);
+                rig.sim.fault_reply(4, ReplyFault::Damage(byte, bits));
+                rig.bring_up();
+                rig.assert_as_wanted();
+                rig.assert_gentle();
+                // After a write that failed.
+                for skip in [3, 4] {
+                    let mut rig = kit.running(3);
+                    rig.sim.clear_history();
+                    rig.engine.set_default(mhz(100.0)).unwrap();
+                    rig.fault = Some(Fault {
+                        after: 2,
+                        sent: Sent::AllBut(0),
+                        reported: true,
+                    });
+                    rig.sim.fault_reply(skip, ReplyFault::Damage(byte, bits));
+                    rig.apply();
+                    rig.assert_as_wanted();
+                    rig.assert_gentle();
+                    let silent = |e: &Event| matches!(e, Event::ChipSilent { .. });
+                    assert_eq!(rig.count(silent), 0, "{}", kit.chip.name);
+                }
+            }
+        }
+    }
+}
+
+/// The same for a register that the caller reads from all chips.
+#[test]
+fn a_damaged_clock_among_many_is_not_believed() {
+    for bits in UNSEEN {
+        let mut rig = BM1370.running(3);
+        rig.sim.clear_history();
+        rig.sim.fault_reply(1, ReplyFault::Damage(3, bits));
+        rig.engine.read_register(Chips::All, 0x08).unwrap();
+        rig.until(|e| matches!(e, Event::ReadDone { .. }).then_some(()));
+        rig.check_known();
+        rig.engine.set_default(mhz(100.0)).unwrap();
+        rig.apply();
+        rig.assert_as_wanted();
+        rig.assert_gentle();
+    }
 }
 
 /// The caller may ask who is there as often as it likes, also right after a job.

@@ -62,13 +62,14 @@ impl<const N: usize> Engine<N> {
         }
 
         if unknown > 0 {
-            let from = if unknown > 1 && self.work.tries == 0 {
+            // Twice, because a clock is believed when it has been said twice.
+            let from = if unknown > 1 && self.work.rounds < 2 {
                 Chips::All
             } else {
                 Chips::One(ChipIndex(first_unknown as u16))
             };
-            if self.work.tries >= TRIES {
-                self.work.tries = 0;
+            if self.work.tries >= TRIES || self.work.doubts >= DOUBTS {
+                self.work.forget_tries();
                 if self.phase == Phase::BringingUp {
                     self.fail_bring_up(BringUpError::NoAnswer(ChipIndex(first_unknown as u16)));
                 } else {
@@ -84,6 +85,7 @@ impl<const N: usize> Engine<N> {
                 0,
             ));
         }
+        self.work.forget_tries();
 
         if let Some((i, from, step)) = mover {
             if !self.work.round_open
@@ -150,23 +152,24 @@ impl<const N: usize> Engine<N> {
         self.bring_to(rule, |_| Some(need))
     }
 
-    /// The procedure asked chip `i` for its clock and got it.
+    /// The procedure asked chip `i` for its clock and got an answer.
     pub(super) fn work_value(&mut self, now: Instant, i: usize) {
+        let all = self.work.answered(now);
+        if self.chips[i].state(Setting::HashFrequency) == State::Unknown {
+            if !all {
+                self.work.tries = 0;
+                self.work.doubts += 1;
+            }
+            return;
+        }
         self.work.tries = 0;
+        self.work.doubts = 0;
         if !self.is_safe_code(self.chips[i].pll) {
             if self.phase == Phase::BringingUp {
                 self.fail_bring_up(BringUpError::Frequency(ChipIndex(i as u16)));
             } else {
                 self.silence(i, SilentReason::Frequency);
             }
-            return;
         }
-        // More answers may follow if all chips were asked.
-        let patience = now.after(REPLY_TIMEOUT);
-        let missing = |chip: &ChipState| {
-            !chip.is(SILENT) && chip.state(Setting::HashFrequency) == State::Unknown
-        };
-        let more = self.chips[..self.count as usize].iter().any(missing);
-        self.work.answered(more.then_some(patience));
     }
 }
