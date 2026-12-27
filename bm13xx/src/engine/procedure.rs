@@ -573,7 +573,7 @@ impl<const N: usize> Engine<N> {
                     .pll
                     .frequency(code, self.board.crystal)
                     .unwrap_or_default();
-                let settle_us = self.spec.pll.settle.after(Hertz(0), hz);
+                let settle_us = self.settle.after(Hertz(0), hz);
                 let register = self.spec.pll.register;
                 once(
                     Op::Write {

@@ -208,6 +208,29 @@ fn a_ramp_can_be_redirected_and_paused() {
 /// While clocks differ and move, the hash counting number never exceeds what the fastest chip can
 /// take: no chip searches into its neighbour's share.
 #[test]
+fn a_board_can_have_waits_of_its_own() {
+    let mut rig = BM1370.running(3);
+    let steps = |rig: &mut Rig, to: f64| {
+        rig.sim.clear_history();
+        rig.engine.set_default(mhz(to)).unwrap();
+        rig.apply();
+        let changes = rig.sim.clock_changes().iter().filter(|c| c.chip == 1);
+        let times: Vec<u64> = changes.map(|c| c.at).collect();
+        let gaps = times.windows(2).map(|pair| pair[1] - pair[0]);
+        (times.len(), gaps.clone().min(), gaps.max())
+    };
+    // The chip's table: 400 ms up. A command takes less than 2 ms.
+    let (count, least, most) = steps(&mut rig, 100.0);
+    assert_eq!(count, 4);
+    assert!(least >= Some(400_000) && most < Some(402_000), "{most:?}");
+    rig.engine.set_settle(SettleTable::constant(20_000));
+    let (count, least, most) = steps(&mut rig, 75.0);
+    assert_eq!(count, 4);
+    assert!(least >= Some(20_000) && most < Some(22_000), "{most:?}");
+    rig.assert_as_wanted();
+}
+
+#[test]
 fn chips_never_search_each_others_nonces() {
     for kit in ALL.into_iter().filter(|kit| kit.chip.rolling.is_some()) {
         let mut rig = kit.running(4);

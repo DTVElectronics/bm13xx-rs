@@ -93,7 +93,7 @@ impl<const N: usize> Engine<N> {
                 return Some(Next::Do(op, 0));
             }
             let hz = |code| rules.frequency(code, crystal).unwrap_or_default();
-            let settle = rules.settle.after(hz(from), hz(step));
+            let settle = self.settle.after(hz(from), hz(step));
             self.work.round_settle = self.work.round_settle.max(settle);
             self.work.round_open = true;
             self.work.round_base = now;

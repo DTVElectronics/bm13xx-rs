@@ -22,6 +22,7 @@ pub use reads::I2cTransfer;
 pub use state::{Known, SettingValue};
 
 use crate::board::{Board, Operating};
+use crate::pll::SettleTable;
 use crate::protocol::{Destination, Frame, Parsed, Reply, ReplyLength, SHORT_REPLY, parse};
 use crate::registers::{CoreControl, PllCode, address, ticket_mask};
 use crate::spec::{ChainCx, Chip, ChipSpec, Effect, Maturity, Place, Scope, Setting, SettingRule};
@@ -200,6 +201,8 @@ pub struct Engine<const N: usize> {
     spec: &'static ChipSpec,
     board: Board,
     defaults: Defaults,
+    /// Waits after frequency steps.
+    settle: SettleTable,
     phase: Phase,
     /// `None` if the level is not known.
     reset: Option<Level>,
@@ -289,6 +292,7 @@ impl<const N: usize> Engine<N> {
             spec,
             board,
             defaults,
+            settle: spec.pll.settle,
             phase: Phase::Down,
             reset: None,
             reset_retry: Instant::from_micros(0),
@@ -483,6 +487,12 @@ impl<const N: usize> Engine<N> {
     /// Go back to computing the hash counting number from frequency and chain length.
     pub fn compute_hash_counting_number(&mut self) {
         self.defaults.hash_counting = None;
+    }
+
+    /// Wait this long after frequency steps, instead of what the chip's table says. For boards whose
+    /// voltage regulators need more time, or less. Applies to the steps that follow.
+    pub fn set_settle(&mut self, settle: SettleTable) {
+        self.settle = settle;
     }
 
     /// Give one chip a value of its own. It keeps it when the default changes. Sends nothing.
