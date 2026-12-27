@@ -173,6 +173,9 @@ pub static SPEC: ChipSpec = ChipSpec {
         max_step: Hertz::khz(6250),
         settle: SettleTable::constant(400 * MS),
     },
+    // The PLL1 setting comes from an older driver, not from a capture. With bit 24 set it only gives
+    // these baud rates if the divider in bits 23:20 is four bits wide. On the chips after this one
+    // it has six bits.
     uart: UartClock::FastUartWithPll1 {
         crystal: 0x1130_0000,
         pll: 0x1560_0000,
