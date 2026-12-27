@@ -641,6 +641,19 @@ impl<const N: usize> Engine<N> {
         Some(self.spec.value_of(setting, raw, self.board.crystal))
     }
 
+    /// What a register of a chip should read, if it holds a setting: the value wanted and the bits
+    /// of it that read back as written. While a ramp or an [`apply`](Self::apply) is under way the
+    /// chip may still hold the value before.
+    pub fn wanted_register(&self, chip: ChipIndex, register: u8) -> Option<(u32, u32)> {
+        let i = self.index(chip).ok()?;
+        let rule = (self.spec.settings.iter()).find(|r| r.place == Place::Register(register))?;
+        let value = match rule.setting {
+            Setting::HashCountingNumber => self.wanted_hash_counting()?,
+            setting => self.wanted_raw(i, setting)?,
+        };
+        Some((value, rule.compare))
+    }
+
     /// The core clock of a chip, if it is known.
     pub fn frequency(&self, chip: ChipIndex) -> Option<Hertz> {
         match self.known(chip, Setting::HashFrequency) {

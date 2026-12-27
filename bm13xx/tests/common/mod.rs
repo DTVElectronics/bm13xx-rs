@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use bm13xx::registers::ticket_mask;
+use bm13xx::spec::Place;
 use bm13xx::*;
 use bm13xx_sim::{Chain, Model};
 
@@ -407,6 +408,20 @@ impl Rig {
                 }
                 if let Some(value) = self.engine.wanted(chip, setting) {
                     self.assert_holds(chip, value);
+                }
+            }
+            for rule in self.kit.chip.settings {
+                let Place::Register(register) = rule.place else {
+                    continue;
+                };
+                if let Some((value, compare)) = self.engine.wanted_register(chip, register) {
+                    let holds = self.sim.register(chip.0 as usize, register);
+                    assert_eq!(
+                        (holds ^ value) & compare,
+                        0,
+                        "{} {chip:?}: register {register:02x} is {holds:08x}, wanted {value:08x}",
+                        self.kit.chip.name
+                    );
                 }
             }
         }
