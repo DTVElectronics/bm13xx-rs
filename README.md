@@ -6,6 +6,26 @@
 
 Rust driver for the BM13xx Bitcoin Mining Asic family.
 
+## A new driver
+
+This repository also holds a driver written from scratch, in three crates:
+
+| Crate | |
+|---|---|
+| [`bm13xx`](bm13xx) | The driver without input and output: `no_std`, no heap, no async. BM1362, BM1366, BM1368, BM1370, BM1372/73 and BM1397 |
+| [`bm13xx-io`](bm13xx-io) | An async driver on top of it, for embedded systems and for Linux |
+| [`bm13xx-sim`](bm13xx-sim) | Simulated chips, to test a driver without hardware |
+
+It has been tested on simulated chips only, not on hardware.
+
+- [ARCHITECTURE.md](ARCHITECTURE.md): how it works, and why
+- [PARITY.md](PARITY.md): its features compared with `GPTechinno/bm13xx-rs`
+- [PROVENANCE.md](PROVENANCE.md): where its facts about the chips come from
+
+To see it run: `cargo run --example cli -p bm13xx-io --features tokio-serial -- sim:bm1370 mine`
+
+The other crates here are the older driver.
+
 ## Resources
 
 - [BM1397 documentation][doc-bm1397]

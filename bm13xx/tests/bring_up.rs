@@ -48,3 +48,19 @@ fn known_boards() {
         assert_eq!(rig.verify(), 0);
     }
 }
+
+/// 91 chips with 2040 small cores at 490 MHz.
+#[test]
+fn hashrate() {
+    let mut config = BM1370.config(1);
+    config.board = boards::S21_XP;
+    config.operating.target = Hertz::mhz(490);
+    config.operating.ticket_difficulty = 256;
+    let mut rig = Rig::new(&BM1370, config);
+    rig.check = false;
+    rig.bring_up();
+    let near = |a: f32, b: f64| (a as f64 / b - 1.0).abs() < 1e-3;
+    assert!(near(rig.engine.nominal_hashrate(), 90.96e12));
+    let nonces = rig.engine.expected_nonce_rate(ChipIndex(7));
+    assert!(near(nonces, 999.6e9 / 256.0 / 2f64.powi(32)));
+}
