@@ -403,6 +403,28 @@ fn uart_errors_are_survived() {
     assert_eq!(count(Fault::Read(ErrorKind::Other)), 1 + 2 + 4 + 5);
 }
 
+/// The caller was busy for a while. An answer that came meanwhile is not taken for a missing one.
+#[test]
+fn an_answer_that_came_during_a_pause_counts() {
+    let (mut chain, world) = running(160);
+    let from = Chips::One(ChipIndex(1));
+    chain.engine_mut().read_register(from, 0x00).unwrap();
+    // Until the question is out.
+    let until = world.borrow().now + 25;
+    while next(&mut chain, &world, Drops::Never, &mut 0, until).is_some() {}
+    world.borrow_mut().now += 700_000;
+    let sent = world.borrow().sim.bytes().len();
+    loop {
+        match next(&mut chain, &world, Drops::Never, &mut 0, u64::MAX).unwrap() {
+            Ok(Event::Register { value, .. }) => break assert_eq!(value >> 16, 0x1370),
+            Ok(Event::WorkWanted) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(world.borrow().sim.bytes().len(), sent, "asked again");
+    assert_eq!(chain.engine().counters().unexpected_replies, 0);
+}
+
 /// The same driver finds out which chips there are.
 #[test]
 fn detection() {

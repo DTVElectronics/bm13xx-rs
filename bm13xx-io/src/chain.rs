@@ -1,9 +1,11 @@
 //! The loop that does what a state machine asks for.
 
 use core::future::pending;
+use core::task::Poll;
 
 use bm13xx::protocol::MAX_TRANSMIT;
 use bm13xx::{Instant, Level, Machine, Output};
+use embassy_futures::poll_once;
 use embassy_futures::select::{Either3, select3};
 use embedded_hal::digital::{OutputPin, PinState};
 use embedded_io_async::{ErrorKind, Read, Write};
@@ -133,21 +135,46 @@ where
     /// Everything happens in here: nothing is sent or received while this is not awaited. The future
     /// may be dropped at any time, for instance by a `select`; the next call goes on where it was, in
     /// the middle of a frame if need be. Do not leave a long pause, though: received bytes pile up,
-    /// and the chips may give up on a frame that is cut in half.
+    /// and the chips may give up on a frame that is cut in half. What arrived during a pause is looked
+    /// at before anything is called late.
     ///
     /// An error is a report like an event, not an end; see [`Fault`].
     pub async fn next_event(&mut self) -> Result<M::Event, Fault> {
+        self.catch_up()?;
         loop {
-            if !self.unread.is_empty() {
-                let bytes = &self.rx[self.unread.clone()];
-                self.unread.start += self.machine.receive(self.clock.now(), bytes);
-            }
+            self.hand_over();
             match self.poll()? {
                 Step::Event(event) => return Ok(event),
                 Step::Again => {}
                 // Polling has made room for the rest.
                 Step::Wait(_) if !self.unread.is_empty() => {}
                 Step::Wait(deadline) => self.wait(deadline).await?,
+            }
+        }
+    }
+
+    /// Give the machine what has been received, as much as it takes.
+    fn hand_over(&mut self) {
+        if !self.unread.is_empty() {
+            let bytes = &self.rx[self.unread.clone()];
+            self.unread.start += self.machine.receive(self.clock.now(), bytes);
+        }
+    }
+
+    /// Receive what is already there. After a pause the machine would otherwise see the time first,
+    /// and take an answer that came long ago for a missing one.
+    fn catch_up(&mut self) -> Result<(), Fault> {
+        loop {
+            self.hand_over();
+            if !self.unread.is_empty() || self.clock.now() < self.read_after {
+                return Ok(());
+            }
+            let (mut rx, _) = self.port.split();
+            let received = poll_once(rx.read(&mut self.rx)).map(|it| it.map_err(kind));
+            drop(rx);
+            match received {
+                Poll::Ready(received) => self.received(received)?,
+                Poll::Pending => return Ok(()),
             }
         }
     }
