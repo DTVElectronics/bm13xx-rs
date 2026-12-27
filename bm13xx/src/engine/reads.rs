@@ -695,6 +695,9 @@ impl<const N: usize> Engine<N> {
         if !cores_answer && !all {
             reads.expect = None;
         }
+        if all && let Some(expect) = &mut reads.expect {
+            expect.until = expect.until.max(now.after(REPLY_TIMEOUT));
+        }
         match &mut reads.task {
             Task::Idle => {}
             #[cfg(feature = "raw")]

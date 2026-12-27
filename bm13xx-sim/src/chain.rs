@@ -55,6 +55,7 @@ pub struct Chain {
     cut: Option<usize>,
     patience: Option<u64>,
     lose_frames: u32,
+    reply_gap: u64,
     reply_faults: VecDeque<(u32, ReplyFault)>,
     replies_sent: u32,
     nonces: Option<u32>,
@@ -89,6 +90,7 @@ impl Chain {
             cut: None,
             patience: Some(5_000),
             lose_frames: 0,
+            reply_gap: 0,
             reply_faults: VecDeque::new(),
             replies_sent: 0,
             nonces: None,
@@ -174,6 +176,12 @@ impl Chain {
     /// real chips' behaviour is not known. The default is 5 ms.
     pub fn set_patience(&mut self, pause: Option<u64>) {
         self.patience = pause;
+    }
+
+    /// Pause between two replies on the wire, as when each chip passes on the replies of those behind
+    /// it only after a while. 0 at first.
+    pub fn set_reply_gap(&mut self, pause: u64) {
+        self.reply_gap = pause;
     }
 
     /// Let hashing chips find nonces at the rate their clock and ticket mask give. Each nonce is
@@ -592,6 +600,7 @@ impl Chain {
             };
             self.replies.push_back((when, byte));
         }
-        self.reply_wire_free = start + (frame.len() as f64 * byte_time).ceil() as u64;
+        let wire = (frame.len() as f64 * byte_time).ceil() as u64;
+        self.reply_wire_free = start + wire + self.reply_gap;
     }
 }

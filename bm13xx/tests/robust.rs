@@ -333,6 +333,36 @@ fn the_link_can_be_checked_again_and_again() {
     }
 }
 
+/// The answers of a long chain take their time. As long as they keep coming, nobody is late.
+#[test]
+fn slow_answers_of_a_long_chain_are_waited_for() {
+    let mut rig = BM1370.rig(256);
+    rig.check = false;
+    rig.sim.set_reply_gap(500);
+    rig.bring_up();
+    rig.engine.check_link().unwrap();
+    rig.run_ms(1000);
+    assert_eq!(rig.count(|e| matches!(e, Event::ChipSilent { .. })), 0);
+    rig.engine.read_register(Chips::All, 0x14).unwrap();
+    let answers = rig.until(|e| match e {
+        Event::ReadDone { answers } => Some(*answers),
+        Event::ReadFailed => Some(0),
+        _ => None,
+    });
+    assert_eq!(answers, 256);
+    // Answers of before are not taken for answers to a later question.
+    rig.engine.set_default(mhz(81.25)).unwrap();
+    rig.fault = Some(Fault {
+        after: 0,
+        sent: Sent::AllBut(0),
+        reported: true,
+    });
+    rig.apply();
+    assert_eq!(rig.count(|e| matches!(e, Event::ChipSilent { .. })), 0);
+    rig.assert_as_wanted();
+    rig.assert_gentle();
+}
+
 /// More than the engine has room for: it takes what fits, and says so.
 #[test]
 fn a_full_buffer_is_refused_not_lost() {

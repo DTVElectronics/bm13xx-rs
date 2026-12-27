@@ -24,6 +24,15 @@ enum Stage {
     Listen(Instant),
 }
 
+impl LinkCheck {
+    /// A chip answered. Others may take until `until`.
+    pub fn heard(&mut self, until: Instant) {
+        if let Stage::Listen(end) = &mut self.stage {
+            *end = until.max(*end);
+        }
+    }
+}
+
 impl<const N: usize> Engine<N> {
     /// Ask every chip whether it is still there. The other lanes wait meanwhile.
     ///

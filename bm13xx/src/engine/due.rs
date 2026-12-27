@@ -73,9 +73,11 @@ impl DueReplies {
         }
     }
 
-    pub fn received(&mut self, register: u8) {
+    /// A reply came. The next one may take until `until`.
+    pub fn received(&mut self, register: u8, until: Instant) {
         for due in self.0.iter_mut().filter(|due| due.register == register) {
             due.left = due.left.saturating_sub(1);
+            due.until = due.until.max(until);
         }
     }
 }

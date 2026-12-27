@@ -992,7 +992,10 @@ impl<const N: usize> Engine<N> {
 
     /// Give a register reply to whoever asked. `false` if nobody did.
     fn on_register(&mut self, now: Instant, chip: u8, register: u8, value: u32) -> bool {
-        self.due.received(register);
+        // Answers of a long chain may take longer than their bytes do. More of them are on their way
+        // as long as they keep coming.
+        let more = now.after(REPLY_TIMEOUT);
+        self.due.received(register, more);
         if self.count_reply(now, register, value) {
             return true;
         }
@@ -1001,9 +1004,10 @@ impl<const N: usize> Engine<N> {
         let i = known_chip.then_some(index);
         let mut used = false;
         if register == address::CHIP_ID
-            && self.link.is_some()
+            && let Some(check) = &mut self.link
             && let Some(i) = i
         {
+            check.heard(more);
             self.chips[i].set(ANSWERED, true);
             used = true;
         }
