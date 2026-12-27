@@ -3,8 +3,8 @@
 "Upstream" is [`GPTechinno/bm13xx-rs`](https://github.com/GPTechinno/bm13xx-rs) at commit `f9b04b4`
 (2026-12-26). "Here" is the crates `bm13xx`, `bm13xx-io` and `bm13xx-sim`.
 
-**Everything said about these crates was tested on simulated chips only.** Upstream's authors have run
-theirs on hardware, and much of what is known about these chips, here too, is their work (see
+**The tests named here run on simulated chips.** Of these crates, only the engine has run on hardware,
+on [one chain of 8 BM1370](#what-real-chips-say). Upstream's authors have run theirs on more, and much of what is known about these chips, here too, is their work (see
 [PROVENANCE.md](PROVENANCE.md)).
 
 Tests are named `file::test`; the files are in `bm13xx/tests/`, `bm13xx-io/tests/` and
@@ -72,7 +72,7 @@ chips that reset themselves, wrong nonces, I2C devices behind a chip.
 
 | | Shown by |
 |---|---|
-| **A failed write leaves nothing wrong.** Every write of a bring-up (1524 in all, over all chips) and of a ramp with work (398) fails once. In the end every register holds what the engine says | `faults::bring_up_survives_a_failure_of_every_write`, `faults::applying_survives_a_failure_of_every_write`, `faults::restarting_cores_survives_a_failure_of_every_write`, `faults::full_boards_survive_failures_all_over_the_place` |
+| **A failed write leaves nothing wrong.** Every write of a bring-up (1566 in all, over all chips) and of a ramp with work (398) fails once. In the end every register holds what the engine says | `faults::bring_up_survives_a_failure_of_every_write`, `faults::applying_survives_a_failure_of_every_write`, `faults::restarting_cores_survives_a_failure_of_every_write`, `faults::full_boards_survive_failures_all_over_the_place` |
 | … also if it was sent in part, if nobody reports, or if the future was dropped | `faults::half_a_frame_is_never_completed_into_a_command`, `faults::bring_up_survives_a_write_nobody_reports_on`, `driver::a_dropped_future_changes_nothing` |
 | **Each setting of each chip is known to be `Unknown`, `Assumed` or `Verified`**, and can be read back | `faults::verification_finds_what_the_host_cannot_see`, `measure::verifying_during_a_ramp_reports_no_mismatch` |
 | **Jobs and nonces keep flowing while single chips change their clocks** | `running::work_goes_on_during_a_ramp_and_every_nonce_is_right` |
@@ -81,6 +81,9 @@ chips that reset themselves, wrong nonces, I2C devices behind a chip.
 | **The version mask can be changed later** | `running::the_version_mask_can_be_changed_later` |
 | **The chip is found when the program runs**, from a list | `detect::every_chip_is_detected_and_then_runs` |
 | **Another crate can add a chip** | `detect::a_chip_from_another_crate` |
+| **A reply that was damaged unseen by its checksum does no harm.** It neither fails a bring-up nor makes a chip's clock jump | `robust::a_damaged_id_does_not_fail_the_bring_up`, `robust::a_damaged_clock_is_not_believed`, `detect::a_bad_reply_does_not_change_what_is_detected` |
+| **No chip is deaf when the bring-up says it is done**, whichever command was lost on the way | `bring_up::a_lost_command_leaves_no_chip_deaf` |
+| A chain of 256 chips, also if its replies come with pauses | `running::chain_of_256_mines`, `robust::slow_answers_of_a_long_chain_are_waited_for` |
 | A chip that stops answering is left out, the others go on; it can return | `faults::a_chip_that_resets_itself_is_left_out_and_the_rest_go_on`, `faults::half_a_chain_goes_on_and_the_other_half_can_return` |
 | A nonce names both jobs its slot number can stand for | `running::a_reused_slot_names_both_jobs` |
 | No async needed, no lock to hold: the engine can be driven from any loop | all tests in `bm13xx/tests` do |
@@ -117,7 +120,8 @@ Three do not:
 
 ## What real chips say
 
-8 BM1370 on one board, at 525 MHz and 1.1 V:
+8 BM1370 on one board. It comes up and mines, also at 6.25 Mbaud, and with chip addresses that are next
+to each other, odd ones among them, as a chain of 256 chips needs them. At 525 MHz and 1.1 V:
 
 - Every setting reads back as written. The clock monitor gives 524.9 to 525.1 MHz.
 - The nonces the chips say they sent (register 0x94) all arrive. Their rate is the expected one within
@@ -133,5 +137,7 @@ Three do not:
 - Any chip but the BM1370, and that one not with the start-up sequence in `chips/bm1370.rs`: it ran on
   boards of 8 with the description of another program. All chips are marked `Maturity::Experimental`,
   and a program has to accept that explicitly.
+- A chain of more than 8 chips, and several boards in one chain. What is said about them comes from the
+  simulation.
 - The ESP32-S3 example: it is built, not run.
 - Which chip finds which nonce on BM1372 and BM1373. Published sources disagree.

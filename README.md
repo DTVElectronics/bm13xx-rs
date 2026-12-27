@@ -16,7 +16,9 @@ This repository also holds a driver written from scratch, in three crates:
 | [`bm13xx-io`](bm13xx-io) | An async driver on top of it, for embedded systems and for Linux |
 | [`bm13xx-sim`](bm13xx-sim) | Simulated chips, to test a driver without hardware |
 
-It has been tested on simulated chips only, not on hardware.
+On hardware it has run one chain of 8 BM1370, with a bring-up list that belongs to another program
+([what those chips said](PARITY.md#what-real-chips-say)). Everything else, the bring-up lists in this
+repository among it, has been tested on simulated chips only.
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): how it works, and why
 - [PARITY.md](PARITY.md): its features compared with `GPTechinno/bm13xx-rs`

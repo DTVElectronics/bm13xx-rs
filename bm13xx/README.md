@@ -14,10 +14,11 @@ when to come back.
 For an async driver on top of it, see [`bm13xx-io`]. For chips to try it on without hardware, see
 [`bm13xx-sim`].
 
-> **No chip has been run with this crate yet.** The bring-up sequences are compared byte by byte with
-> what stock firmware sends, and everything is tested on simulated chips. That is why
-> [`Config::accept_experimental`] has to be `true` for every chip. [`Maturity::Proven`] is kept for
-> chips with a recorded hardware run.
+> **None of the chip descriptions in this crate has been run on hardware.** The engine has: it mines
+> on a chain of 8 BM1370, but with a description that belongs to another program. The bring-up
+> sequences here are compared byte by byte with what stock firmware sends, and tested on simulated
+> chips. That is why [`Config::accept_experimental`] has to be `true` for every chip.
+> [`Maturity::Proven`] is kept for descriptions with a recorded hardware run.
 
 ## Example
 
@@ -93,7 +94,8 @@ if there is none. Changing the chain leaves chips with a value of their own alon
 steps no chip exceeds, while jobs and nonces keep flowing.
 
 **Knowledge.** [`Engine::known`] says `Unknown`, `Assumed` (written, all bytes sent) or `Verified` (read
-back) for every setting of every chip. [`Engine::verify`] reads everything back.
+back) for every setting of every chip. [`Engine::verify`] reads everything back. The checksum of a
+reply has only five bits, so a value nobody expected has to come twice before it counts.
 
 **Failures.** If something could not be sent, report [`Engine::action_failed`], or just poll again:
 the engine takes an action it never heard of for failed. It then clears the chips' receivers in a way
@@ -103,6 +105,9 @@ If they do not answer it holds them in reset and reports [`Event::LinkLost`].
 **Nonces.** A chip names a job by a slot number that is used again after 8 or 16 jobs, and it does
 report wrong hashes. So a [`Nonce`] names the job now in the slot and the one before; hash the header
 to see which it was ([`share::check`] does).
+
+**Silent chips.** The engine notices one when it asks: in [`Engine::verify`], [`Engine::check_link`]
+or a ramp. A chip that dies between two of these is just quiet; [`stats::NonceStats::idle`] finds it.
 
 **Your part.** Power supplies, fans, temperature limits, the pool. Have the core voltage on before
 [`Engine::bring_up`], and call [`Engine::shutdown`] before you switch it off.

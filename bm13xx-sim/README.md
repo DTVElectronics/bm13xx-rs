@@ -11,7 +11,7 @@ BM1362, BM1366, BM1368, BM1370, BM1372, BM1373 and BM1397, with
 - temperature, supply voltages, hash counters, clock monitor, I2C devices behind a chip;
 - nonces with a real hash for the job that was sent, found by the chip and core that would find them,
   at the rate the clock and the ticket mask give. Known solutions, wrong nonces, a cut chain;
-- **faults**: commands that arrive in part, replies that are lost, damaged or late, chips that die,
+- **faults**: commands that arrive in part, replies that are lost, damaged or late, pauses between them, chips that die,
   come back, reset themselves or miss a command.
 
 ```

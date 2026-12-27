@@ -11,7 +11,7 @@ are.
 
 ## The problem
 
-A hash board is up to 126 chips on one serial line. Commands to them are not acknowledged. A driver
+A hash board is up to 126 chips on one serial line, and there are addresses for 256. Commands to them are not acknowledged. A driver
 only knows that it has written bytes, not that a chip has understood them, and an `await` that fails or
 is cancelled leaves it with a command that is out by half.
 
@@ -69,7 +69,9 @@ A lane only delays the others by the bytes it sends.
 A ramp goes in rounds: every chip that is not where it should be moves one step of at most 6.25 MHz, then
 all wait as long as the slowest of these steps needs. If all chips take the same step, one command does
 it; a chip with another clock keeps it. In a bring-up the ramp starts by asking the chips for their
-clocks.
+clocks. A chip that sets its frequency at once has a step that asks for the address of every chip
+instead (`Step::CheckAddresses`): some question has to be answered at the new baud rate before the
+engine says that the chain is running.
 
 The hash counting number tells a chip when to go on to the next version. If it is too large for the
 clock, chips repeat each other's work; if it is too small, nonces are left out. So it is lowered before
@@ -99,8 +101,11 @@ Writing again is harmless because every write sets an absolute value.
 - With version rolling on, replies have 11 bytes instead of 9. Around the change both are accepted.
 - A chip names a job by a slot number that is used again. A nonce that arrives just after a slot was
   refilled belongs to the old job. `Nonce` names both; only hashing the header can tell.
-- A value that contradicts what was written has to come twice before it is believed: the checksum lets
-  1 in 32 damaged replies through.
+- A value nobody expected has to come twice before it is believed: the checksum lets 1 in 32 damaged
+  replies through. That goes for a value that contradicts what was written, for the clock a ramp starts
+  at, and for the ID of a chip that does not belong here.
+- An answer of all chips is over when they all have answered, or when none has come for 30 ms. How long
+  a chain takes to pass on its replies is not assumed.
 
 ## Chips are data
 
@@ -125,8 +130,9 @@ The engine holds the chip as `&'static dyn Chip`, so which one it is can be deci
 A setting has a scope (chain or chip) and says when it can change: while hashing, with a core restart, or
 only with a bring-up. `apply` does what is possible and reports the rest as pending.
 
-`Maturity` says whether a chip was ever seen working with this library. None was. Every configuration
-has to accept that explicitly.
+`Maturity` says whether a chip was ever seen working with the description in this repository. None was;
+the BM1370 that have run did so with the description of another program. Every configuration has to
+accept that explicitly.
 
 ## The async driver
 
@@ -155,6 +161,9 @@ Nonces are really hashed, at a low difficulty.
   register must hold what the engine says it does. The same during a ramp with work.
 - **Chaos.** Random commands, failures, damaged replies and resets for as long as you like
   (`CHAOS=1000 CHAOS_SEED=1 cargo test --release -p bm13xx --test robust chaos`).
+- **Any input.** `bm13xx/tests/properties.rs` tries statements that hold for all of it: the parser gets
+  back in step after noise, a ramp reaches every clock, every nonce belongs to one chip, nonsense from the
+  caller is refused.
 - **Captures.** The bring-up of a full board is compared, write by write, with what stock firmware sends.
   Every difference is listed with a reason.
 - **Second opinions.** Frames are also decoded by a declarative description and by the older crate

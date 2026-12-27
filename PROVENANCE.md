@@ -63,7 +63,8 @@ Public documentation used to understand it:
 
 ## What is uncertain
 
-Nothing here has been checked on a chip with these crates. In particular:
+Only the BM1370 has been checked on chips with these crates, 8 of them, see
+[PARITY.md](PARITY.md#what-real-chips-say). In particular:
 
 - **Nonces of the BM1372 and BM1373.** Published sources disagree about where the chip is in them.
   The driver says it cannot tell (`NonceLayout::Undetermined`).
