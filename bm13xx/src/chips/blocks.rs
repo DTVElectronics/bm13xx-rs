@@ -228,10 +228,16 @@ const ADC_TEMPERATURE: Program = Program {
 
 /// With `a` and `b` the means of the two series, code = a + 16384 - (a + b) / 2 and
 /// degrees = code * 0.0309 - 769.25.
+///
+/// Some chips give no usable samples: on a board of 8 BM1370 two gave the ends of the scale and one
+/// a constant value, which would be 240 and -245 degrees. That is no reading.
 fn adc_temperature(samples: &Samples) -> Option<Reading> {
     let (a, b) = (samples.mean(0)? as i64, samples.mean(1)? as i64);
     let code = a + 16_384 - ((a + b) >> 1);
-    Some(Reading::DieTemperature((code * 309 / 10 - 769_250) as i32))
+    let millidegrees = (code * 309 / 10 - 769_250) as i32;
+    (-40_000..=150_000)
+        .contains(&millidegrees)
+        .then_some(Reading::DieTemperature(millidegrees))
 }
 
 /// Selector of each supply in ADC control register 0.
@@ -316,7 +322,7 @@ mod tests {
         Samples { sum, count }
     }
 
-    /// Reference points from the documentation tests of commit 69e5eb8.
+    /// The points of the sensor are from the documentation tests of commit 69e5eb8.
     #[test]
     fn temperatures() {
         let milli = |reading| match reading {
@@ -330,10 +336,13 @@ mod tests {
             sensor_v2_temperature(&samples([1 << 30 | 1884, 0], [1, 0])),
             None
         );
-        // a = 8000, b = 8100: code = 8000 + 16384 - 8050 = 16334
-        let adc = milli(adc_temperature(&samples([16_000, 8100], [2, 1])));
-        assert!((adc - (16_334 * 309 / 10 - 769_250)).abs() < 2);
         assert_eq!(adc_temperature(&samples([0, 0], [0, 0])), None);
+        // What real chips sent: a good one, both ends of the scale, a constant. The first:
+        // code = 26720 + 16384 - (26720 + 6433) / 2 = 26528.
+        let real = |a, b| adc_temperature(&samples([a, b], [1, 1]));
+        assert_eq!(milli(real(0x6860, 0x1921)), 50_465);
+        assert_eq!(real(0x7ff8, 0), None);
+        assert_eq!(real(0x431d, 0x3eb0), None);
     }
 
     #[test]

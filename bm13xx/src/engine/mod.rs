@@ -441,6 +441,10 @@ impl<const N: usize> Engine<N> {
     /// Change what is wanted from every chip that has no value of its own. Sends nothing, see
     /// [`apply`](Self::apply).
     ///
+    /// The computed hash counting number is not always the best one. On a board of 8 BM1370 it is
+    /// about 79,000 at 525 MHz; 6724 gave the same hash rate and half the errors in chips near
+    /// their voltage limit (register 0x4c: 110 instead of 208 a minute, all chips together).
+    ///
     /// Setting [`SettingValue::HashCountingNumber`] replaces the computed number until
     /// [`compute_hash_counting_number`](Self::compute_hash_counting_number).
     pub fn set_default(&mut self, value: SettingValue) -> Result<(), Error> {

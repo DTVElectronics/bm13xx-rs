@@ -333,6 +333,10 @@ impl<const N: usize> Engine<N> {
 
     /// Ask the cores of a chip, or one of them. One [`Event::Core`] for each answer, then
     /// [`Event::ReadDone`] or [`Event::ReadFailed`].
+    ///
+    /// With `None` all cores answer at once, and not every answer gets out of the chip: of the 128
+    /// cores of a hashing BM1370 between 71 and 82 were heard, other ones each time. A single core
+    /// was always heard.
     pub fn read_cores(
         &mut self,
         chip: ChipIndex,

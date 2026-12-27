@@ -115,8 +115,23 @@ Three do not:
 - **BM1397, known nonces.** The emulator lets a chip find only nonces that carry its exact address. This
   driver also expects those up to the address of the next chip.
 
+## What real chips say
+
+8 BM1370 on one board, at 525 MHz and 1.1 V:
+
+- Every setting reads back as written. The clock monitor gives 524.9 to 525.1 MHz.
+- The nonces the chips say they sent (register 0x94) all arrive. Their rate is the expected one within
+  1 %, none is wrong and none comes twice.
+- The four supply voltages of a chip add up to 1.084 to 1.106 V.
+- The process monitors tell the chips apart: those with the slowest transistors and the lowest supply
+  make the most errors near the voltage limit.
+- The die temperature is usable on five of the chips, and 10 to 24 degrees above the board's sensor.
+  The other three give no usable samples; that is `Event::ReadFailed`.
+
 ## What has not been tried
 
-- Any chip. All are marked `Maturity::Experimental`, and a program has to accept that explicitly.
+- Any chip but the BM1370, and that one not with the start-up sequence in `chips/bm1370.rs`: it ran on
+  boards of 8 with the description of another program. All chips are marked `Maturity::Experimental`,
+  and a program has to accept that explicitly.
 - The ESP32-S3 example: it is built, not run.
 - Which chip finds which nonce on BM1372 and BM1373. Published sources disagree.

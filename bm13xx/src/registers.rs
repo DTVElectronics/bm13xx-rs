@@ -8,6 +8,7 @@ use bitfield_struct::bitfield;
 pub mod address {
     #![allow(missing_docs)]
     pub const CHIP_ID: u8 = 0x00;
+    /// On the BM1370 the seconds since the reset, the same on all chips.
     pub const HASH_RATE: u8 = 0x04;
     pub const PLL0: u8 = 0x08;
     pub const NONCE_OFFSET: u8 = 0x0c;
@@ -20,6 +21,8 @@ pub mod address {
     pub const FAST_UART: u8 = 0x28;
     pub const UART_RELAY: u8 = 0x2c;
     pub const CORE_CONTROL: u8 = 0x3c;
+    /// The BM1370 does not put core registers here: the cores send them, see
+    /// [`Engine::read_cores`](crate::Engine::read_cores).
     pub const CORE_VALUE: u8 = 0x40;
     pub const EXTERNAL_TEMPERATURE: u8 = 0x44;
     pub const ANALOG_MUX: u8 = 0x54;
@@ -33,6 +36,9 @@ pub mod address {
     pub const DOMAIN_COUNTER_0: u8 = 0x88;
     pub const DOMAIN_COUNTER_4: u8 = 0xac;
     pub const HASH_COUNTER: u8 = 0x8c;
+    /// Nonces the chip has sent since the reset. Seen on the BM1370: the sum over a chain is the
+    /// number that arrived.
+    pub const NONCES_SENT: u8 = 0x94;
     pub const VERSION_ROLLING: u8 = 0xa4;
     pub const SOFT_RESET: u8 = 0xa8;
     pub const TEMPERATURE_CONTROL_V1: u8 = 0xb0;
