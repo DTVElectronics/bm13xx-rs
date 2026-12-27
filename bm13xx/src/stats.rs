@@ -93,7 +93,7 @@ impl<const N: usize> NonceStats<N> {
     pub fn idle(&self, min_expected: f32) -> impl Iterator<Item = ChipIndex> + '_ {
         (0..N)
             .filter(move |&i| {
-                self.good[i] + self.errors[i] == 0 && self.expected[i] >= min_expected
+                self.good[i] == 0 && self.errors[i] == 0 && self.expected[i] >= min_expected
             })
             .map(|i| ChipIndex(i as u16))
     }

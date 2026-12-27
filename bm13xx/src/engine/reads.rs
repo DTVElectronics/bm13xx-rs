@@ -406,7 +406,7 @@ impl<const N: usize> Engine<N> {
     pub fn core_clock(&self, value: u16) -> Option<Hertz> {
         let periods = self.core_count_periods()?.max(1) as u64;
         let clock = self.board.crystal.0 as u64 * (value >> 8) as u64 / periods;
-        Some(Hertz(clock as u32))
+        Some(Hertz::from_u64(clock))
     }
 
     /// Transfer a byte over the chip's I2C master. Answers with [`Event::I2c`], then
@@ -604,7 +604,7 @@ impl<const N: usize> Engine<N> {
         match op {
             Op::Read { from, register } => {
                 let answers = self.range(from).len();
-                let patience = REPLY_TIMEOUT + wire_micros(11 * answers, self.baud);
+                let patience = patience(wire_micros(11 * answers, self.baud));
                 self.reads.expect = Some(Expect {
                     from,
                     register,
@@ -737,7 +737,7 @@ impl<const N: usize> Engine<N> {
                             return;
                         }
                         let hz = self.board.crystal.0 as u64 * monitor.count() as u64 / 256;
-                        Reading::HashClock(Hertz(hz as u32))
+                        Reading::HashClock(Hertz::from_u64(hz))
                     }
                     _ => Reading::DomainCounter {
                         domain: *domain,
@@ -773,7 +773,7 @@ impl<const N: usize> Engine<N> {
                     return;
                 }
                 if !(skip_first && at.round == 0) {
-                    samples.add(group, (value >> shift) & ((1u32 << bits) - 1));
+                    samples.add(group, (value >> shift) & (u32::MAX >> (32 - bits as u32)));
                 }
                 reads.tries = 0;
                 at.advance(program);

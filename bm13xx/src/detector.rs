@@ -159,9 +159,10 @@ impl Detector {
             // Release only after the pulse, which has been running since the pin was driven.
             Stage::Baud => (Stage::Release, now),
             Stage::Release => (Stage::Ask, now.after(self.timing.high_us)),
-            Stage::Ask | Stage::Listen => {
-                (Stage::Listen, now.after(QUIET + wire_micros(7, self.baud)))
-            }
+            Stage::Ask | Stage::Listen => (
+                Stage::Listen,
+                now.after(wire_micros(7, self.baud).saturating_add(QUIET)),
+            ),
             Stage::Assert2 | Stage::Finished => (Stage::Finished, now),
         };
     }

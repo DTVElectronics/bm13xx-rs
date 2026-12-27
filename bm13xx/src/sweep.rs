@@ -115,7 +115,9 @@ impl SweepRules {
         match *self {
             Self::HashCounting { overrun, .. } => {
                 let units = hash_counting_number? as u64 + overrun as u64;
-                Some(units * versions_per_core as u64 * 2_000_000 / input.crystal.0.max(1) as u64)
+                // Not a real number any more if it is that large, but the caller may write any.
+                let clocks = units.saturating_mul(versions_per_core as u64 * 2_000_000);
+                Some(clocks / input.crystal.0.max(1) as u64)
             }
             Self::AddressSpan { bits } => {
                 let nonces = (input.stride as u64) << bits;

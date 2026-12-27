@@ -291,7 +291,7 @@ impl<const N: usize> Engine<N> {
                 let answers = self.range(from).len();
                 let speaks = |&i: &usize| !self.chips[i].is(SILENT);
                 self.work.left = self.range(from).filter(speaks).count() as u16;
-                let patience = REPLY_TIMEOUT + wire_micros(11 * answers, self.baud);
+                let patience = patience(wire_micros(11 * answers, self.baud));
                 self.work.rounds += (from == Chips::All) as u8;
                 let until = end.after(patience);
                 self.work.expect = Expect::Pll {
@@ -307,7 +307,7 @@ impl<const N: usize> Engine<N> {
                     }
                 }
                 let answers = wire_micros(11 * self.count as usize, self.baud);
-                let until = end.after(REPLY_TIMEOUT + answers);
+                let until = end.after(patience(answers));
                 self.work.expect = Expect::Addresses { until };
             } else {
                 self.work.expect = Expect::Count {

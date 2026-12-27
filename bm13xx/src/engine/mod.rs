@@ -161,6 +161,11 @@ const REPORT_TIMEOUT: u32 = 1_000 * MS;
 const RESET_RETRY: u32 = 100 * MS;
 /// How long a chip may take to answer, beyond the time on the wire.
 const REPLY_TIMEOUT: u32 = 30 * MS;
+/// How long to wait for the first of the answers that take `wire_us` on the wire.
+const fn patience(wire_us: u32) -> u32 {
+    wire_us.saturating_add(REPLY_TIMEOUT)
+}
+
 /// How often to ask before giving up.
 const TRIES: u8 = 3;
 /// How often a chip may say something new before it counts as one that does not answer. The checksum
@@ -904,7 +909,7 @@ impl<const N: usize> Engine<N> {
         });
         if let Op::Read { from, register } = op {
             let replies = self.range(from).len();
-            let until = wire_end.after(REPLY_TIMEOUT + wire_micros(11 * replies, self.baud));
+            let until = wire_end.after(patience(wire_micros(11 * replies, self.baud)));
             self.due.asked(now, register, replies as u16, until);
         }
         decision
@@ -938,7 +943,8 @@ impl<const N: usize> Engine<N> {
 
     /// When a reply of 9 bytes can no longer be the start of one of 11.
     fn rx_settled(&self) -> Instant {
-        self.rx.last_byte.after(2 * MS + wire_micros(4, self.baud))
+        let gap = wire_micros(4, self.baud);
+        self.rx.last_byte.after(gap.saturating_add(2 * MS))
     }
 
     /// When received bytes must be looked at again although no more arrive.
@@ -1444,6 +1450,6 @@ impl<const N: usize> Engine<N> {
 fn version_mask_ok(spec: &ChipSpec, mask: u32) -> bool {
     spec.rolling.is_none_or(|rolling| {
         mask & !rolling.mask == 0
-            && 1u32 << mask.count_ones() >= spec.geometry.small_cores_per_core as u32
+            && mask.count_ones() >= spec.geometry.small_cores_per_core.trailing_zeros()
     })
 }

@@ -195,3 +195,22 @@ fn tuning_finds_what_each_chip_can_do() {
     }
     assert!(result[2] > result[0] && result[0] > result[1], "{result:?}");
 }
+
+/// A register written behind the engine's back can hold anything.
+#[test]
+fn absurd_hash_counting_number() {
+    for kit in ALL {
+        let mut rig = kit.running(1);
+        rig.engine
+            .write_register(Chips::All, 0x10, u32::MAX)
+            .unwrap();
+        rig.until(|e| matches!(e, Event::ReadDone { .. }).then_some(()));
+        rig.verify();
+        rig.verify();
+        assert!(rig.engine.job_duration_us().is_some());
+        rig.engine.send_job(&job(0)).unwrap();
+        rig.run_ms(10);
+        rig.apply();
+        rig.assert_as_wanted();
+    }
+}

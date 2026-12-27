@@ -75,7 +75,7 @@ impl<const N: usize> Engine<N> {
     }
 
     pub(super) fn link_sent(&mut self, now: Instant) {
-        let patience = REPLY_TIMEOUT + wire_micros(11 * self.count as usize, self.baud);
+        let patience = patience(wire_micros(11 * self.count as usize, self.baud));
         if let Some(check) = &mut self.link {
             check.stage = Stage::Listen(now.after(patience));
             check.failures = 0;
