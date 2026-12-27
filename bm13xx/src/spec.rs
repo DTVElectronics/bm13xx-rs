@@ -55,7 +55,7 @@ impl Geometry {
         if stride > self.max_stride as u16 {
             stride = self.max_stride as u16;
         }
-        if self.even_addresses {
+        if self.even_addresses && stride > 1 {
             stride &= !1;
         }
         if stride == 0 { None } else { Some(stride) }

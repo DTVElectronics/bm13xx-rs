@@ -18,6 +18,31 @@ fn every_chip_comes_up_as_wanted() {
     }
 }
 
+/// Chips with 8 address bits fill all 256 addresses. Beyond 128 chips no even spacing is left.
+#[test]
+fn long_chains() {
+    for kit in [&BM1362, &BM1366, &BM1368, &BM1370, &BM1397] {
+        for chips in [127, 128, 129, 200, 255, 256] {
+            let mut rig = kit.rig(chips);
+            rig.check = false; // Slow, and done above.
+            rig.bring_up();
+            rig.assert_as_wanted();
+            let addresses: std::collections::BTreeSet<_> = (0..chips as usize)
+                .map(|i| rig.sim.address(i).unwrap())
+                .collect();
+            assert_eq!(
+                addresses.len(),
+                chips as usize,
+                "every chip its own address"
+            );
+        }
+        assert!(matches!(
+            Engine::<512>::new(kit.config(257)),
+            Err(ConfigError::ChipCount)
+        ));
+    }
+}
+
 /// Every known board comes up with its preset and reaches the clock it was captured at.
 #[test]
 fn known_boards() {

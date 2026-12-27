@@ -72,7 +72,7 @@ impl SweepRules {
             trim,
             subtract,
             min,
-            ..
+            overrun,
         } = *self
         else {
             return None;
@@ -88,7 +88,12 @@ impl SweepRules {
         };
         let full = nonces / core_slots as u64 * input.crystal.0 as u64 / input.fastest.0 as u64;
         let units = full * percent as u64 / 200 * trim as u64 / 100;
-        let units = units.saturating_sub(subtract as u64).max(min as u64);
+        // On a long chain the smallest number can be more than a chip's own nonces take. Then the
+        // chip would repeat the work of the next one. A unit is two cycles of the crystal.
+        let own = (full / 2).saturating_sub(overrun as u64);
+        let units = units
+            .saturating_sub(subtract as u64)
+            .max(own.min(min as u64));
         u32::try_from(units).ok().filter(|&units| units > 0)
     }
 
@@ -177,6 +182,20 @@ mod tests {
         };
         assert_eq!(hcn(v3, 2, 16, 490), 4262);
         assert_eq!(hcn(v3, 60, 2, 490), 2841);
+    }
+
+    /// Chips on a long chain must not go on into the nonces of the next one, minimum or not.
+    #[test]
+    fn long_chains_do_not_overlap() {
+        for chips in [1u16, 8, 65, 80, 91, 128, 150, 200, 256] {
+            for mhz in [300, 490, 625, 800] {
+                let units = hcn(share(128), chips, 1, mhz) as u64 + 94;
+                // A unit is two cycles of the crystal, in which a core tries 2 * f / crystal nonces.
+                let tried = units * 2 * mhz as u64 / 25;
+                let own = (1u64 << 32) / chips as u64 / 128;
+                assert!(tried <= own, "{chips} chips at {mhz} MHz: {tried} of {own}");
+            }
+        }
     }
 
     #[test]

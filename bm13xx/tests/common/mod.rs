@@ -167,7 +167,7 @@ pub enum Sent {
 
 pub struct Rig {
     pub kit: Kit,
-    pub engine: Engine<128>,
+    pub engine: Engine<256>,
     pub sim: Chain,
     pub now: u64,
     pub fault: Option<Fault>,

@@ -80,6 +80,50 @@ fn work_goes_on_during_a_ramp_and_every_nonce_is_right() {
     }
 }
 
+/// The longest chain mines: every nonce solves its job and names the chip that found it.
+#[test]
+fn chain_of_256_mines() {
+    for kit in [&BM1366, &BM1368, &BM1370] {
+        let mut rig = kit.rig(256);
+        rig.check = false;
+        rig.bring_up();
+        rig.engine
+            .set_default(SettingValue::TicketDifficulty(1))
+            .unwrap();
+        rig.apply();
+        let mut jobs = HashMap::new();
+        let mut sent = rig.now;
+        for chip in 0..256 {
+            if chip == 0 || rig.now > sent + 100_000 {
+                let work = job(chip as u8);
+                let queued = rig.engine.send_job(&work).unwrap();
+                jobs.insert(queued.token, work.header);
+                rig.run_ms(20);
+                sent = rig.now;
+            }
+            let begin = rig.events.len();
+            assert!(rig.sim.mine(chip, EASY_BITS));
+            rig.run_ms(5);
+            let found: Vec<_> = rig.events[begin..]
+                .iter()
+                .filter_map(|(_, event)| match event {
+                    Event::Nonce(nonce) => Some(*nonce),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(found.len(), 1, "{} chip {chip}", kit.chip.name);
+            assert_eq!(found[0].chip, Some(ChipIndex(chip as u16)));
+            let share = check(
+                &found[0],
+                |job| jobs.get(&job).copied(),
+                0x1fff_e000,
+                easy(),
+            );
+            assert!(share.is_some(), "{} chip {chip}", kit.chip.name);
+        }
+    }
+}
+
 /// Nonces are credited to the chip that found them: chips found as many as their clocks say.
 #[test]
 fn nonces_are_credited_to_the_right_chip() {
