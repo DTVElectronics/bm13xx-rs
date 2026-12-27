@@ -1,7 +1,6 @@
 //! BM1370 ASIC implementation.
 
 #![no_std]
-#![macro_use]
 pub(crate) mod fmt;
 
 use bm13xx_asic::{core_register::*, register::*, Asic, CmdDelay, FreqRamp, SequenceStep};
@@ -497,8 +496,10 @@ impl Asic for BM1370 {
                 match step {
                     0 => {
                         self.seq_step = SequenceStep::Init(1);
-                        // 2 - [55, AA, 51, 09, 00, 3C, 80, 00, 80, 0C, 11] // S21 Pro //TODO: understand why S21Pro has a different value (0x0c)
+                        // 2 - [55, AA, 51, 09, 00, 3C, 80, 00, 80, 0C, 11] // S21 Pro
                         // 2 - [55, AA, 51, 09, 00, 3C, 80, 00, 80, 10, 12] // S21 XP
+                        // The clock delay is a choice of the board: each stock firmware sets its own, and
+                        // why the S21 Pro needs another one than the S21 XP is not known.
                         // Seems to be a ClockDelayCtrlV3 ? because 0x0c has a 1 in bit2 which is not in ClockDelayCtrlV2
                         // S21Pro
                         // let clk_dly_ctrl = 0x0c;
@@ -576,7 +577,8 @@ impl Asic for BM1370 {
                 // authorize an Init sequence start whatever the current step was
                 self.seq_step = SequenceStep::Init(0);
                 let reg11 = CoreReg11(*self.core_registers.get(&CoreReg11::ID).unwrap()).val();
-                // reg11 = 0x00; // TODO: replace by some field specific method when they are known
+                // The stock firmware writes 0x00. What the fields of this register mean is not known, so
+                // the value from Default is written, which is the same.
                 self.core_registers.insert(CoreReg11::ID, reg11).unwrap();
                 Some(CmdDelay {
                     cmd: Command::write_reg(
@@ -693,13 +695,9 @@ impl Asic for BM1370 {
                 } else if step == sub_seq2_start {
                     self.seq_step = SequenceStep::Baudrate(sub_seq3_start);
                     self.plls[BM1370_PLL_ID_UART]
-                        .set_parameter(0x5aa5_5aa5) // TODO: replace these fixed values with equivalent individual ones below
-                        // .lock()
-                        // .enable()
-                        // .set_fb_div(112)
-                        // .set_ref_div(1)
-                        // .set_post1_div(1)
-                        // .set_post2_div(1)
+                        // What the stock firmware writes. It is a pattern rather than a set of dividers, and
+                        // what it is good for is not known.
+                        .set_parameter(0x5aa5_5aa5)
                         .set_out_div(BM1370_PLL_OUT_UART, pll3_div4);
                     let pll3_param = self.plls[BM1370_PLL_ID_UART].parameter();
                     self.registers
@@ -836,11 +834,15 @@ impl Asic for BM1370 {
                             .frequency(self.input_clock_freq, BM1370_PLL_OUT_UART)
                             .raw();
                         let bt8d = (fbase as u32 / (2 * baudrate)) - 1;
+                        // Not expected to work: the steps before this one set up PLL3, but the only PLL
+                        // this register is known to select is PLL1, with the divider in PLL1_DIV4. Chips
+                        // do run faster than 3.125 Mbaud with PLL1 in register 0x60; the crate `bm13xx`
+                        // sets it up that way.
                         let fast_uart_cfg = FastUARTConfigurationV2(
                             *self.registers.get(&FastUARTConfigurationV2::ADDR).unwrap(),
                         )
-                        .set_pll1_div4(pll3_div4) // TODO: not sure yet where the pll3_div4 really fit into FastUartConfiguration
-                        .set_bclk_sel(BaudrateClockSelectV2::Pll1) // TODO: it should be Pll3, but not sure about the BCLK_SEL field yet for it
+                        .set_pll1_div4(pll3_div4)
+                        .set_bclk_sel(BaudrateClockSelectV2::Pll1)
                         .set_bt8d(bt8d as u8)
                         .val();
                         self.registers
@@ -1004,14 +1006,7 @@ impl Asic for BM1370 {
                         // let clk_dly_ctrl = 0x0c; // S21Pro
                         let clk_dly_ctrl = 0x10; // S21XP
 
-                        // let clk_dly_ctrl = ClockDelayCtrlV2( // TODO: replace the fixed value above with this detailed
-                        //         *self.core_registers.get(&ClockDelayCtrlV2::ID).unwrap(),
-                        // )
-                        // .set_ccdly(0)
-                        // .set_pwth(0)
-                        // .enable_bit2()
-                        // .disable_sweep_frequency_mode()
-                        // .val();
+                        // Fixed values, because 0x0c sets bit 2, and what that bit does is not known.
                         self.core_registers
                             .insert(ClockDelayCtrlV2::ID, clk_dly_ctrl)
                             .unwrap();

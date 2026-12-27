@@ -1,7 +1,6 @@
 //! BM1366 ASIC implementation.
 
 #![no_std]
-#![macro_use]
 pub(crate) mod fmt;
 
 use bm13xx_asic::{core_register::*, register::*, Asic, CmdDelay, SequenceStep};
@@ -1189,7 +1188,8 @@ impl Asic for BM1366 {
         _chain_asic_num: usize,
         _asic_addr_interval: usize,
     ) -> Option<CmdDelay> {
-        None // TODO if needed
+        // There is nothing to split: this chip searches the nonces that carry its own address.
+        None
     }
 
     /// ## Send Enable Version Rolling command list

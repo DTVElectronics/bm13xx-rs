@@ -1,7 +1,6 @@
 //! BM1397 ASIC implementation.
 
 #![no_std]
-#![macro_use]
 pub(crate) mod fmt;
 
 use bm13xx_asic::{core_register::*, register::*, Asic, CmdDelay, SequenceStep};
@@ -269,29 +268,24 @@ impl Asic for BM1397 {
             .insert(ReturnedSinglePatternStatus::ADDR, 0x0000_0000)
             .unwrap();
         // Default Core Registers Value
+        // Nobody has read them from a chip after a reset yet. 0 stands for "not known".
         self.core_registers
-            .insert(ClockDelayCtrl::ID, 0x00) // TODO: add the correct value from chip actual reading
+            .insert(ClockDelayCtrl::ID, 0x00)
             .unwrap();
         self.core_registers
-            .insert(ProcessMonitorCtrl::ID, 0x00) // TODO: add the correct value from chip actual reading
+            .insert(ProcessMonitorCtrl::ID, 0x00)
             .unwrap();
         self.core_registers
-            .insert(ProcessMonitorData::ID, 0x00) // TODO: add the correct value from chip actual reading
+            .insert(ProcessMonitorData::ID, 0x00)
+            .unwrap();
+        self.core_registers.insert(CoreError::ID, 0x00).unwrap();
+        self.core_registers.insert(CoreEnable::ID, 0x00).unwrap();
+        self.core_registers.insert(HashClockCtrl::ID, 0x00).unwrap();
+        self.core_registers
+            .insert(HashClockCounter::ID, 0x00)
             .unwrap();
         self.core_registers
-            .insert(CoreError::ID, 0x00) // TODO: add the correct value from chip actual reading
-            .unwrap();
-        self.core_registers
-            .insert(CoreEnable::ID, 0x00) // TODO: add the correct value from chip actual reading
-            .unwrap();
-        self.core_registers
-            .insert(HashClockCtrl::ID, 0x00) // TODO: add the correct value from chip actual reading
-            .unwrap();
-        self.core_registers
-            .insert(HashClockCounter::ID, 0x00) // TODO: add the correct value from chip actual reading
-            .unwrap();
-        self.core_registers
-            .insert(SweepClockCtrl::ID, 0x00) // TODO: add the correct value from chip actual reading
+            .insert(SweepClockCtrl::ID, 0x00)
             .unwrap();
     }
 
@@ -726,7 +720,8 @@ impl Asic for BM1397 {
     /// assert_eq!(bm1397.reset_core_next(Destination::All), None);
     /// ```
     fn reset_core_next(&mut self, _dest: Destination) -> Option<CmdDelay> {
-        None // TODO impl
+        // The captures of this chip show no sequence that resets its cores, and none is known.
+        None
     }
 
     /// ## Send Hash Frequency command list
@@ -828,9 +823,11 @@ impl Asic for BM1397 {
                 }
             }
         }
-        // self.set_hash_freq(target_freq); // TODO: finish with the closest value
+        // self.set_hash_freq(target_freq);
          */
-        None // TODO: impl
+        // Not implemented: the draft above was never finished, and this crate leaves the clock of a
+        // BM1397 as it is after a reset. The crate `bm13xx` moves it.
+        None
     }
 
     /// ## Send Split Nonce Between Chips command list
